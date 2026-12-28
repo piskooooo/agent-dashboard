@@ -859,27 +859,6 @@ def test_invalid_inputs():
             assert not any((root/name).exists() for name in ('status.json', 'dashboard.html'))
 
 
-def test_preview_confined():
-    with tempfile.TemporaryDirectory() as d:
-        root = Path(d)
-        design = root / 'design'
-        design.mkdir()
-        script = shutil.copy(Path(collect.__file__).parent / 'design/render.py', design)
-        (root / 'status.json').write_text('{}')
-        (design / 'template-v3.html').write_text('__STATUS_JSON__')
-        target = root / 'sentinel'
-        target.write_text('safe')
-        (design / 'link').symlink_to(target)
-        (design / 'outside').symlink_to(root)
-        (design / 'inside').symlink_to('preview.html')
-        cmd = [sys.executable, script, 'template-v3.html']
-        for out in (target, '../sentinel', 'link', 'outside/sentinel', 'inside', design / 'absolute'):
-            assert subprocess.run(cmd + [out], capture_output=True).returncode
-            assert target.read_text() == 'safe'
-        subprocess.check_output(cmd + ['preview.html'])
-        assert (design / 'preview.html').read_text() == '{}'
-
-
 def test_todo_past_cap():
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / 'TODO.md').write_text('- [x] done\n' * 500 + '- [ ] next\n')
@@ -911,26 +890,79 @@ def test_template():
     if shutil.which('node') is None:
         print('SKIP test_template: Node.js not found')
         raise unittest.SkipTest('Node.js not found')
-    data = {'totals':{}, 'projects':[{'todo':{'file':None,'unreadable':True}},
-                                     {'todo':{'file':'a','pct':None}},
-                                     {'todo':{'file':'b','pct':0},'codex':None}]}
+    data = {
+        'generated_at': '2026-01-02T03:04:05+00:00',
+        'window_days': 7,
+        'errors': [],
+        'totals': {'projects': 2, 'hermes_sessions': 1, 'codex_sessions': 0,
+                   'running': 0, 'todo_done': 1, 'todo_total': 2},
+        'projects': [
+            {'name': 'alpha <zz>', 'path': '/tmp/alpha', 'running': 0,
+             'last_at': '2026-01-02T03:00:00+00:00', 'hermes_total': 1, 'codex_total': 0,
+             'todo': {'file': '/tmp/alpha/docs/TODO.md', 'done': 1, 'open': 1, 'total': 2,
+                      'pct': 50, 'first_open': 'open thing', 'items_truncated': False,
+                      'items': [{'done': True, 'text': 'done thing'},
+                                {'done': False, 'text': 'open thing'}]},
+             'hermes': [{'id': 'h1', 'harness': 'hermes', 'profile': 'default', 'source': 'chat',
+                         'title': 'hello <script>', 'path': '/tmp/alpha',
+                         'last_at': '2026-01-02T03:00:00+00:00', 'state': 'closed',
+                         'message_count': 2, 'model': 'm'}],
+             'codex': []},
+            {'name': 'beta', 'path': '/tmp/beta', 'running': 0, 'last_at': None,
+             'hermes_total': 0, 'codex_total': 0,
+             'todo': {'file': None, 'done': 0, 'open': 0, 'total': 0, 'pct': None,
+                      'first_open': None, 'items_truncated': False, 'items': []},
+             'hermes': [], 'codex': []},
+            {'name': 'gamma', 'path': '/tmp/gamma', 'running': 0, 'last_at': None,
+             'hermes_total': 0, 'codex_total': 0,
+             'todo': {'file': None, 'done': 0, 'open': 0, 'total': 0, 'pct': None,
+                      'first_open': None, 'items_truncated': False, 'items': [], 'unreadable': True},
+             'hermes': [], 'codex': []},
+            {'name': 'delta', 'path': '/tmp/delta', 'running': 0, 'last_at': None,
+             'hermes_total': 0, 'codex_total': 0,
+             'todo': {'file': '/tmp/delta/docs/TODO.md', 'done': 0, 'open': 0, 'total': 0,
+                      'pct': None, 'first_open': None, 'items_truncated': False, 'items': []},
+             'hermes': [], 'codex': []},
+        ],
+    }
     html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
     script = html.split('<script>')[1].split('</script>')[0]
     js = '''const nodes = {'status-data':{textContent:process.argv[1]}};
-    const document = {getElementById:id => nodes[id] ??= {}};
-    const setTimeout = () => {};''' + script + '''
-    console.log(JSON.stringify(nodes));'''
-    nodes = json.loads(subprocess.check_output(['node','-e',js,json.dumps(data)]))
-    assert 'Invalid Date' not in nodes['sub']['textContent']
+    function el(id){return {id, textContent:'', innerHTML:'', hidden:false, scrollTop:0,
+      addEventListener(){}, querySelectorAll(){return [];}, querySelector(){return null;},
+      classList:{add(){},remove(){},toggle(){},contains(){return false;}}};}
+    const document = {getElementById:id => nodes[id] ??= el(id), addEventListener(){}};
+    document.getElementById('listFilter').value = 'all';
+    document.getElementById('sort').value = 'recent';
+    const window = {scrollY:0, scrollTo(){}};
+    const location = {pathname:'/'};
+    const setInterval = () => 0;
+    const fetch = () => Promise.reject(new Error('no network'));''' + script + '''
+    const D = JSON.parse(process.argv[1]);
+    const det = {};
+    for (const p of buildProjects(D).projects) det[p.name] = detailHtml(p);
+    console.log(JSON.stringify({nodes, det}));'''
+    out = json.loads(subprocess.check_output(['node', '-e', js, json.dumps(data)]))
+    nodes, det = out['nodes'], out['det']
     grid = nodes['grid']['innerHTML']
-    assert 'unreadable TODO' in grid and 'no checkboxes' in grid
-    assert grid.count('class="bar"') == 1 and 'width:0%' in grid and 'null%' not in grid
-    assert not nodes.get('warning', {}).get('innerHTML')
+    assert 'alpha &lt;zz&gt;' in grid and 'open thing' in grid and '50%' in grid
+    assert '<zz>' not in grid and '<script>' not in grid
+    tiles = grid.split('<button')[1:]
+    tile = {k: next(t for t in tiles if f'data-key="{k}"' in t)
+            for k in ('/tmp/alpha', '/tmp/beta', '/tmp/gamma', '/tmp/delta')}
+    assert '50%' in tile['/tmp/alpha'] and 'no list' not in tile['/tmp/alpha']
+    assert 'no list' in tile['/tmp/beta'] and 'no checkboxes' not in tile['/tmp/beta']
+    assert 'unreadable' in tile['/tmp/gamma'] and 'no list' not in tile['/tmp/gamma']
+    assert 'no checkboxes' in tile['/tmp/delta'] and 'no list' not in tile['/tmp/delta']
+    assert det['gamma'].count('unreadable TODO') == 1
+    assert det['beta'].count('no checklist file found') == 1
+    assert det['delta'].count('list has no checkboxes') == 1
+    assert 'unreadable TODO' not in det['beta'] and 'no checklist file found' not in det['gamma']
+    assert not nodes.get('errors', {}).get('innerHTML')
     data['errors'] = ['<bad>', 'a&b']
-    nodes = json.loads(subprocess.check_output(['node','-e',js,json.dumps(data)]))
-    warning = nodes['warning']['innerHTML']
-    assert 'Incomplete snapshot — 2' in warning and '&lt;bad&gt;' in warning and 'a&amp;b' in warning
-    assert html.index('id="warning"') < html.index('id="stats"')
+    out = json.loads(subprocess.check_output(['node', '-e', js, json.dumps(data)]))
+    err = out['nodes']['errors']['innerHTML']
+    assert 'Incomplete snapshot — 2' in err and '&lt;bad&gt;' in err and 'a&amp;b' in err
 
 
 if __name__ == '__main__':

@@ -14,7 +14,15 @@ Read-only. It reads:
 ```
 cd ~/Documents/agent-dashboard
 python3 collect.py --watch      # rewrites status.json + dashboard.html every 15s
-open dashboard.html             # browser auto-reloads every 30s
+open dashboard.html             # static snapshot: file:// cannot fetch status.json, so no live refresh
+```
+
+For live updates, serve the folder over HTTP and open that URL — the page re-reads
+the sibling `status.json` every 15s in place (expanded tile, scroll, filters survive):
+
+```
+python3 -m http.server 8787 --bind 127.0.0.1
+open http://127.0.0.1:8787/dashboard.html
 ```
 
 `python3 collect.py` once takes ~3.5s over a 7-day window. `--days 14` widens it.
