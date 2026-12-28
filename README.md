@@ -61,6 +61,23 @@ reachable for up to ~0.1 s while the process exits; it serves the same last
 snapshot, nothing is written, and the exit code is 0. The page has no
 authentication and is loopback-only by default.
 
+## Unraid (Mac collects, NAS serves)
+
+The session data lives only on the Mac (`~/.hermes/state.db`,
+`~/.codex/sessions`), so the collection stays there and the NAS hosts the page:
+
+1. Mac: `scripts/publish.sh` runs `collect.py` in a temp dir and atomically
+   copies `status.json` + `dashboard.html` to
+   `/Volumes/Projects/agent-dashboard-data` (`/mnt/user/Projects/agent-dashboard-data`
+   on the NAS). A Hermes cron job (`agent-dashboard-publish`, every 2 min, no
+   model) runs it: `hermes cron list` shows it.
+2. Unraid: container `agent-dashboard` (`python:3.12-slim`,
+   `python3 -m http.server 8787 --directory /data`) serves that share read-only
+   on host port 8787. Template: `/boot/config/plugins/dockerMan/templates-user/my-agent-dashboard.xml`.
+
+Open `http://<nas>:8787/dashboard.html`. The page still re-reads `status.json`
+every 15 s, so it updates within two minutes of the last publish.
+
 ## Progress bar
 
 Add `docs/TODO.md` to any repo under `~/Documents`:
