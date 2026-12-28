@@ -1,0 +1,673 @@
+#!/usr/bin/env python3
+"""Agent dashboard collector.
+
+Read-only. Reads Hermes session DBs, Codex rollout files, and per-project
+docs/TODO.md checkboxes, then writes status.json + dashboard.html.
+
+Usage:
+    python3 collect.py                 # one-shot
+    python3 collect.py --watch         # regenerate every 15s
+    python3 collect.py --days 14       # widen the window
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import ExitStack, closing, contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+HOME = Path.home()
+HERMES_HOME = HOME / ".hermes"
+CODEX_HOME = HOME / ".codex"
+DOCS_DIR = HOME / "Documents"
+
+CHECK_OPEN = re.compile(r"^[ \t]*[-*+][ \t]+\[[ ]\][ \t]+(.+)$", re.M)
+CHECK_DONE = re.compile(r"^[ \t]*[-*+][ \t]+\[[xX]\][ \t]+(.+)$", re.M)
+
+ACTIVE_WINDOW_S = 900  # "running" = open/task_started with activity within 15 min
+
+
+# ---------- pure helpers ----------
+
+def count_checkboxes(text: str) -> dict:
+    done = len(CHECK_DONE.findall(text))
+    openn = len(CHECK_OPEN.findall(text))
+    total = done + openn
+    pct = round(100.0 * done / total) if total else None
+    return {"done": done, "open": openn, "total": total, "pct": pct}
+
+
+def git_root(path: Path) -> Path | None:
+    p = Path(path).expanduser()
+    try:
+        p = p.resolve()
+    except OSError:
+        return None
+    if p.is_file():
+        p = p.parent
+    for cand in (p, *p.parents):
+        if (cand / ".git").exists():
+            return cand
+    return None
+
+
+NO_PROJECT = "(no project)"
+
+
+def project_for_path(path: str) -> Path | None:
+    """Return the canonical project dir for a session cwd, or None for home/unknown."""
+    p = Path(path).expanduser() if path else None
+    if p is None or str(p) in ("", ".", "/"):
+        return None
+    root = git_root(p)
+    if root:
+        return root
+    # non-repo working dirs: collapse Codex scratch folders under ~/Documents/Codex
+    try:
+        rel = p.resolve().relative_to(DOCS_DIR / "Codex")
+        return DOCS_DIR / "Codex" / rel.parts[0] if rel.parts else DOCS_DIR / "Codex"
+    except (ValueError, OSError):
+        pass
+    try:
+        if p.resolve() == HOME.resolve():
+            return None
+    except OSError:
+        pass
+    # throwaway worktrees / temp build dirs should not each become a project card
+    if str(p).startswith(("/private/var/folders/", "/var/folders/", "/tmp/")):
+        return None
+    if p.exists() and p.is_dir():
+        return p
+    return p.parent if str(p) != "/" else None
+
+
+def _todo_candidates(project_dir: Path):
+    seen = set()
+    for rel in ("docs/TODO.md", "TODO.md", "docs/todo.md", "todo.md"):
+        cand = project_dir / rel
+        try:
+            info = cand.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            yield cand, exc
+            continue
+        # Avoid reporting both spellings on case-insensitive volumes.
+        key = (info.st_dev, info.st_ino, str(cand.parent))
+        if key not in seen:
+            seen.add(key)
+            yield cand, None
+
+
+def find_todo(project_dir: Path) -> Path | None:
+    selected = load_todo(project_dir)['file']
+    return Path(selected) if selected else None
+
+
+def _object(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _text(value):
+    return value if isinstance(value, str) else None
+
+
+def _tokens(usage):
+    try:
+        return int(_object(usage).get('total_tokens', 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def parse_codex_rollout(path: Path, cutoff: float | None = None, errors=None) -> dict | None:
+    """Read a Codex rollout .jsonl and return a session summary."""
+    meta = None
+    started = None
+    last_at = None
+    last_event = None
+    tokens = 0
+    model = None
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise OSError('not a regular file')
+        # Keep nonblocking open and descriptor validation for replacements.
+        with open(path, "r", encoding="utf-8", errors="replace",
+                  opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as f:
+            info = os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError('not a regular file')
+            mtime = info.st_mtime
+            if cutoff is not None and mtime < cutoff:
+                return None
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    o = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(o, dict) or not isinstance(o.get('payload'), dict):
+                    continue
+                t = o.get("type")
+                payload = o['payload']
+                ts = _text(o.get('timestamp'))
+                if t == "session_meta" and meta is None and payload:
+                    meta = payload
+                    started = ts
+                elif t == "turn_context" and _text(payload.get("model")):
+                    model = payload["model"]
+                elif t == "token_usage_record":
+                    tokens = max(tokens, _tokens(payload.get('usage')))
+                elif t == "event_msg":
+                    et = payload.get("type")
+                    if et in ('task_started', 'task_complete', 'turn_aborted'):
+                        last_event = et
+                    elif et == "token_count":
+                        info = _object(payload.get('info'))
+                        tokens = max(tokens, _tokens(info.get('total_token_usage')))
+                if ts:
+                    last_at = ts
+    except OSError as exc:
+        _unreadable(path, exc, errors, 'Codex')
+        return None
+    if not meta:
+        return None
+    src = meta.get("source") or {}
+    sub = src.get("subagent") if isinstance(src, dict) else None
+    is_sub = bool(sub)
+    parent = _text(meta.get('parent_thread_id')) or _text(meta.get('session_id'))
+    nickname = agent_path = None
+    if is_sub and isinstance(sub, dict):
+        spawn = _object(sub.get('thread_spawn'))
+        parent = _text(spawn.get('parent_thread_id')) or parent
+        nickname = _text(spawn.get('agent_nickname'))
+        agent_path = _text(spawn.get('agent_path'))
+    return {
+        "id": _text(meta.get('id')) or path.stem,
+        "cwd": _text(meta.get('cwd')) or '',
+        "originator": _text(meta.get('originator')) or 'codex',
+        "subagent": is_sub,
+        "parent_id": parent if is_sub else None,
+        "nickname": nickname,
+        "agent_path": agent_path,
+        "model": model,
+        "started_at": started,
+        "last_at": last_at,
+        "last_event": last_event,
+        "tokens": tokens,
+        "file_mtime": mtime,
+    }
+
+
+# ---------- loaders ----------
+
+def _protected(path):
+    roots = []
+    for root in (HERMES_HOME, CODEX_HOME):
+        try:
+            roots.append(root.stat())
+        except FileNotFoundError:
+            continue
+    path = path.resolve(strict=True)
+    return any(os.path.samestat(parent.stat(), root)
+               for parent in (path, *path.parents) for root in roots)
+
+
+def _signature(files):
+    result = {}
+    for file in files:
+        try:
+            info = file.stat()
+        except FileNotFoundError:
+            continue
+        result[file] = (info.st_size, info.st_mtime_ns)
+    return result
+
+
+def _scratch_root():
+    root = HOME / 'Library/Caches/agent-dashboard/scratch'
+    for parent in (*reversed(root.parents), root):
+        try:
+            parent.lstat()
+        except FileNotFoundError:
+            break
+        if _protected(parent):
+            raise OSError(f'Protected scratch directory: {parent}')
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = root.stat()
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise OSError(f'Non-private scratch directory: {root}')
+    return root
+
+
+def _stable_copy(files, stack):
+    root = _scratch_root()
+    for _ in range(3):
+        before = _signature(files)
+        if files[-1] in before:  # Rollback journal: spilled pages may be uncommitted.
+            continue
+        with ExitStack() as attempt:
+            tmp = Path(tempfile.mkdtemp(dir=root))
+            attempt.callback(shutil.rmtree, tmp)
+            try:
+                for file in before:
+                    dst = tmp / file.name
+                    try:
+                        subprocess.run(['/bin/cp', '-c', file, dst], check=True,
+                                       stderr=subprocess.DEVNULL)
+                    except (OSError, subprocess.CalledProcessError):
+                        shutil.copyfile(file, dst)
+            except FileNotFoundError:
+                continue
+            if files[0] in before and before == _signature(files):
+                stack.enter_context(attempt.pop_all())
+                return tmp / files[0].name
+    raise OSError('unstable SQLite snapshot after 3 attempts')
+
+
+@contextmanager
+def _connect_ro(path: Path):
+    path = path.resolve(strict=True)
+    files = (path, *(path.with_name(path.name + suffix) for suffix in ('-wal', '-shm', '-journal')))
+    with ExitStack() as stack:
+        snapshot = _stable_copy(files, stack)
+        with closing(sqlite3.connect(snapshot.as_uri() + '?mode=ro', uri=True)) as con:
+            yield con
+
+
+def _unreadable(path, exc, errors, source='Hermes'):
+    message = f'Unreadable {source} source {path}: {exc}'
+    if errors is not None:
+        errors.append(message)
+    print(message, file=sys.stderr)
+
+
+def hermes_dbs(hermes_home: Path, errors=None) -> list[Path]:
+    dbs = []
+    profiles = hermes_home / "profiles"
+    homes = [hermes_home]
+    try:
+        homes.extend(sorted(profiles.iterdir()))
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        _unreadable(profiles, exc, errors)
+    for home in homes:
+        db = home / 'state.db'
+        try:
+            if not stat.S_ISDIR(home.stat().st_mode):
+                continue
+            db.lstat()  # Distinguish a missing entry from a dangling link.
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            _unreadable(db, exc, errors)
+            continue
+        try:
+            if not stat.S_ISREG(db.stat().st_mode):
+                raise OSError('not a regular file')
+            dbs.append(db)
+        except OSError as exc:
+            _unreadable(db, exc, errors)
+    return dbs
+
+
+def load_hermes(hermes_home: Path, cutoff: float, errors=None) -> list[dict]:
+    out = []
+    for db in hermes_dbs(hermes_home, errors):
+        profile = "default" if db.parent == hermes_home else db.parent.name
+        try:
+            with _connect_ro(db) as con:
+                rows = con.execute(
+                """
+                select id, source, coalesce(title, display_name, '') as title,
+                       coalesce(git_repo_root, cwd, '') as path,
+                       coalesce(last_activity_at, started_at) as la,
+                       last_activity_description, end_reason, message_count, model
+                from sessions
+                where coalesce(last_activity_at, started_at) >= ?
+                order by la desc
+                """,
+                (cutoff,),
+                ).fetchall()
+            for sid, source, title, path, la, desc, end_reason, mc, model in rows:
+                out.append({
+                    "harness": "hermes",
+                    "profile": profile,
+                    "id": sid,
+                    "source": source,
+                    "title": title,
+                    "path": path,
+                    "last_at": la,
+                    "activity": desc,
+                    "open": end_reason is None,
+                    "end_reason": end_reason,
+                    "message_count": mc,
+                    "model": model,
+                })
+        except (sqlite3.Error, OSError, RuntimeError) as exc:
+            _unreadable(db, exc, errors)
+    return out
+
+
+def load_codex(codex_home: Path, cutoff: float, errors=None) -> list[dict]:
+    sessions_dir = codex_home / "sessions"
+    try:
+        sessions_dir.lstat()
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        _unreadable(sessions_dir, exc, errors, 'Codex')
+        return []
+
+    def report(exc):
+        _unreadable(exc.filename or sessions_dir, exc, errors, 'Codex')
+
+    out = []
+    for directory, dirs, files in os.walk(sessions_dir, onerror=report):
+        for name in dirs[:]:
+            child = Path(directory) / name
+            try:
+                if name.endswith('.jsonl'):
+                    dirs.remove(name)
+                    _unreadable(child, 'not a regular file', errors, 'Codex')
+                elif child.is_symlink():
+                    dirs.remove(name)
+                    _unreadable(child, 'skipped symlink directory', errors, 'Codex')
+            except OSError as exc:
+                report(exc)
+        for name in files:
+            child = Path(directory) / name
+            if name.endswith('.jsonl'):
+                s = parse_codex_rollout(child, cutoff, errors)
+                if s:
+                    s["harness"] = "codex"
+                    out.append(s)
+            else:
+                # walk classifies links with inaccessible targets as files.
+                try:
+                    if child.is_symlink():
+                        child.stat()
+                except OSError as exc:
+                    _unreadable(child, exc, errors, 'Codex')
+    return out
+
+
+def projects_with_todo(docs_dir: Path, errors=None) -> list[Path]:
+    """Repos that have a TODO list, whether or not they had agent activity."""
+    out = []
+    try:
+        children = sorted(docs_dir.iterdir())
+    except FileNotFoundError:
+        return out
+    except OSError as exc:
+        _unreadable(docs_dir, exc, errors, 'TODO')
+        return out
+    for child in children:
+        try:
+            if child.is_dir() and next(_todo_candidates(child), None):
+                out.append(child)
+        except OSError as exc:
+            _unreadable(exc.filename or child, exc, errors, 'TODO')
+    return out
+
+
+def load_todo(project_dir: Path, errors=None) -> dict:
+    empty = {"file": None, "done": 0, "open": 0, "total": 0, "pct": None}
+    if not project_dir or str(project_dir) in ("", "."):
+        return empty
+    for todo, lookup_error in _todo_candidates(project_dir):
+        try:
+            if lookup_error:
+                raise lookup_error
+            if not stat.S_ISREG(todo.stat().st_mode):
+                raise OSError('not a regular file')
+            text = todo.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            _unreadable(todo, exc, errors, 'TODO')
+            empty['unreadable'] = True
+            continue
+        return {**count_checkboxes(text), 'file': str(todo)}
+    return empty
+
+
+# ---------- assembly ----------
+
+def iso(ts) -> str | None:
+    if ts is None:
+        return None
+    if isinstance(ts, (int, float)):
+        try:
+            return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+        except (ValueError, OverflowError, OSError):
+            return None
+    return str(ts)
+
+
+def ts_value(ts, fallback=0.0):
+    try:
+        epoch = (float(ts) if isinstance(ts, (int, float)) else
+                 datetime.fromisoformat(str(ts).replace('Z', '+00:00')).timestamp())
+        datetime.fromtimestamp(epoch, tz=timezone.utc)
+        return epoch
+    except (ValueError, OverflowError, OSError):
+        return fallback
+
+
+def build_status(days: int = 7, now: float | None = None) -> dict:
+    now = now or time.time()
+    cutoff = now - days * 86400
+    errors = []
+    hermes = load_hermes(HERMES_HOME, cutoff, errors)
+    codex = load_codex(CODEX_HOME, cutoff, errors)
+
+    projects: dict[str, dict] = {}
+
+    def bucket(path_str: str) -> dict:
+        p = project_for_path(path_str or "")
+        if p is None:
+            key = NO_PROJECT
+            name, path = NO_PROJECT, ""
+        else:
+            key = str(p)
+            name, path = p.name if p.name else str(p), str(p)
+        if key not in projects:
+            projects[key] = {
+                "name": name,
+                "path": path,
+                "todo": {"file": None, "done": 0, "open": 0, "total": 0, "pct": None},
+                "hermes": [],
+                "codex": [],
+                "last_at": 0.0,
+            }
+        return projects[key]
+
+    for s in hermes:
+        la = ts_value(s["last_at"])
+        s["state"] = "running" if (s["open"] and now - la <= ACTIVE_WINDOW_S) else ("open" if s["open"] else "closed")
+        s["last_at"] = iso(s["last_at"])
+        try:
+            b = bucket(s["path"])
+        except (ValueError, RuntimeError, OSError):
+            b = bucket('')
+        b["hermes"].append(s)
+        b["last_at"] = max(b["last_at"], la)
+
+    for s in codex:
+        for field in ('started_at', 'last_at'):
+            if ts_value(s[field], None) is None:
+                s[field] = iso(s['file_mtime'])
+        la = ts_value(s['last_at'])
+        running = s["last_event"] == "task_started" and 0 <= now - s["file_mtime"] <= ACTIVE_WINDOW_S
+        s["state"] = "running" if running else ("open" if s["last_event"] == "task_started" else "done")
+        s["last_at"] = iso(s["last_at"])
+        s.pop("file_mtime", None)
+        try:
+            b = bucket(s["cwd"])
+        except (ValueError, RuntimeError, OSError):
+            b = bucket('')
+        b["codex"].append(s)
+        b["last_at"] = max(b["last_at"], la)
+
+    for todo_dir in projects_with_todo(DOCS_DIR, errors):
+        try:
+            bucket(str(todo_dir))
+        except (ValueError, RuntimeError, OSError) as exc:
+            _unreadable(todo_dir, exc, errors, 'TODO')
+
+    for b in projects.values():
+        b["todo"] = load_todo(Path(b["path"]), errors) if b["path"] else {
+            "file": None, "done": 0, "open": 0, "total": 0, "pct": None}
+        b["hermes"].sort(key=lambda s: -ts_value(s["last_at"]))
+        b["codex"].sort(key=lambda s: -ts_value(s["last_at"]))
+        b["last_at"] = iso(b["last_at"]) if b["last_at"] else None
+        b["running"] = sum(1 for s in b["hermes"] + b["codex"] if s["state"] == "running")
+        # keep the card list readable: newest 12 per harness, count the rest
+        b["hermes_total"] = len(b["hermes"])
+        b["codex_total"] = len(b["codex"])
+        b["hermes"] = b["hermes"][:12]
+        b["codex"] = b["codex"][:12]
+
+    plist = sorted(projects.values(), key=lambda b: -ts_value(b["last_at"]))
+    totals = {
+        "projects": len(plist),
+        "hermes_sessions": len(hermes),
+        "codex_sessions": len(codex),
+        "running": sum(b["running"] for b in plist),
+        "todo_done": sum(b["todo"]["done"] for b in plist),
+        "todo_total": sum(b["todo"]["total"] for b in plist),
+    }
+    return {
+        "generated_at": iso(now),
+        "errors": errors,
+        "window_days": days,
+        "totals": totals,
+        "projects": plist,
+    }
+
+
+def render_html(status: dict, tpl: str) -> str:
+    payload = json.dumps(status).replace('<', r'\u003c')
+    return tpl.replace("__STATUS_JSON__", payload)
+
+
+def _fd_path(fd):
+    if hasattr(fcntl, 'F_GETPATH'):
+        raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        return Path(os.fsdecode(raw.split(b'\0', 1)[0]))
+    return Path(os.readlink(f'/proc/self/fd/{fd}'))
+
+
+def _publish(fd, name, text):
+    tmp = f'.{name}.{secrets.token_hex(12)}'
+    file = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(file, 'w', encoding='utf-8') as stream:
+            stream.write(text)
+        os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+    finally:
+        try:
+            os.unlink(tmp, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--days", type=int, default=7)
+    ap.add_argument("--watch", action="store_true", help="regenerate every --interval seconds")
+    ap.add_argument("--interval", type=int, default=15)
+    ap.add_argument("--out-dir", default=str(Path(__file__).resolve().parent))
+    args = ap.parse_args(argv)
+
+    try:
+        out_dir = Path(args.out_dir).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        ap.error(f'Refusing output directory {args.out_dir}: {exc}')
+
+    def once() -> dict:
+        try:
+            expected = out_dir.stat()
+            if not stat.S_ISDIR(expected.st_mode):
+                ap.error(f'Refusing non-directory output path: {out_dir}')
+            if _protected(out_dir):
+                ap.error(f'Refusing protected output directory: {out_dir}')
+            fd = os.open(out_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as exc:
+            ap.error(f'Refusing output directory {out_dir}: {exc}')
+        try:
+            def verify():
+                actual = _fd_path(fd)
+                if (not os.path.samestat(expected, os.fstat(fd)) or _protected(actual)
+                        or not os.path.samestat(expected, actual.stat())
+                        or not os.path.samestat(expected, out_dir.stat())):
+                    ap.error(f'Refusing redirected output directory: {out_dir}')
+
+            verify()
+            outputs = ('status.json', 'dashboard.html')
+            for name in outputs:
+                try:
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(info.st_mode) or info.st_nlink > 1:
+                    ap.error(f'Refusing linked output: {out_dir / name}')
+            status = build_status(days=args.days)
+            verify()
+            try:
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                template_fd = os.open('template.html', flags, dir_fd=fd)
+                try:
+                    if not stat.S_ISREG(os.fstat(template_fd).st_mode):
+                        ap.error('Refusing template.html: not a regular file')
+                    with os.fdopen(template_fd, encoding='utf-8', closefd=False) as template:
+                        tpl = template.read()
+                finally:
+                    os.close(template_fd)
+            except (OSError, UnicodeError) as exc:
+                ap.error(f'Refusing to read template.html: {exc}')
+            contents = (json.dumps(status, indent=2), render_html(status, tpl))
+            for name, text in zip(outputs, contents):
+                verify()
+                _publish(fd, name, text)
+            return status
+        finally:
+            os.close(fd)
+
+    status = once()
+    t = status["totals"]
+    print(
+        f"{status['generated_at']}  projects={t['projects']} hermes={t['hermes_sessions']} "
+        f"codex={t['codex_sessions']} running={t['running']} todo={t['todo_done']}/{t['todo_total']}"
+    )
+    if args.watch:
+        try:
+            while True:
+                time.sleep(args.interval)
+                status = once()
+                t = status["totals"]
+                print(
+                    f"{status['generated_at']}  projects={t['projects']} hermes={t['hermes_sessions']} "
+                    f"codex={t['codex_sessions']} running={t['running']} todo={t['todo_done']}/{t['todo_total']}",
+                    flush=True,
+                )
+        except KeyboardInterrupt:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

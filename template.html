@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Office</title>
+<style>
+  :root{
+    --bg:#0c0e13; --card:#151922; --card2:#1b202b; --line:#262d3b;
+    --text:#e6e9ef; --muted:#8b94a7; --faint:#5f6879;
+    --hermes:#3ecfb2; --codex:#9b8cff; --run:#4ade80; --warn:#fbbf24; --bad:#f87171;
+    --radius:14px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:14px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Inter",Segoe UI,sans-serif;}
+  .wrap{max-width:1400px;margin:0 auto;padding:26px 24px 60px}
+  header{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:18px}
+  h1{font-size:22px;margin:0;letter-spacing:-.02em;font-weight:650}
+  .sub{color:var(--muted);font-size:12.5px}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:22px}
+  .stat{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
+  .stat .v{font-size:24px;font-weight:650;letter-spacing:-.02em}
+  .stat .k{color:var(--muted);font-size:12px;margin-top:2px}
+  .stat.run .v{color:var(--run)}
+  .bar{height:8px;border-radius:99px;background:#222836;overflow:hidden;margin-top:8px}
+  .bar > i{display:block;height:100%;border-radius:99px;
+    background:linear-gradient(90deg,#2f9e8b,#4ade80);transition:width .4s ease}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(390px,1fr));gap:14px;align-items:start}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px 16px 12px}
+  .card.run{border-color:rgba(74,222,128,.35);box-shadow:0 0 0 1px rgba(74,222,128,.08)}
+  .chead{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+  .pname{font-weight:640;font-size:15.5px;letter-spacing:-.01em}
+  .ppath{color:var(--faint);font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+    margin-top:2px;overflow-wrap:anywhere}
+  .pct{font-size:20px;font-weight:650;letter-spacing:-.02em;white-space:nowrap}
+  .pct small{font-size:11px;color:var(--muted);font-weight:500;margin-left:4px}
+  .todo-line{display:flex;justify-content:space-between;color:var(--muted);font-size:12px;margin-top:5px}
+  .nolist{color:var(--faint);font-size:12px;margin-top:8px;font-style:italic}
+  .sec{margin-top:12px}
+  .seclabel{display:flex;align-items:center;gap:6px;font-size:11px;text-transform:uppercase;
+    letter-spacing:.07em;color:var(--faint);margin-bottom:5px}
+  .dot{width:7px;height:7px;border-radius:99px;display:inline-block}
+  .dot.hermes{background:var(--hermes)} .dot.codex{background:var(--codex)}
+  .row{display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid #1e2430;min-width:0}
+  .row:first-of-type{border-top:0}
+  .row.sub{padding-left:14px}
+  .row .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.8px}
+  .row .t .meta{color:var(--faint);font-size:11px;margin-left:6px}
+  .badge{font-size:10px;padding:1.5px 7px;border-radius:99px;border:1px solid var(--line);
+    color:var(--muted);white-space:nowrap;text-transform:uppercase;letter-spacing:.04em}
+  .badge.running{color:#0c0e13;background:var(--run);border-color:transparent;font-weight:700}
+  .badge.open{color:var(--warn);border-color:rgba(251,191,36,.35)}
+  .badge.done{color:var(--faint)}
+  .pulse{animation:pulse 1.4s ease-in-out infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.45}}
+  .more{color:var(--faint);font-size:11px;padding-top:4px}
+  footer{margin-top:26px;color:var(--faint);font-size:11.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Agent Office</h1>
+    <div class="sub" id="sub"></div>
+  </header>
+  <div id="warning" role="alert"></div>
+  <div class="stats" id="stats"></div>
+  <div class="grid" id="grid"></div>
+  <footer>Read-only snapshot. Reloads every 30s. % comes from each project's docs/TODO.md checkboxes.</footer>
+</div>
+<script id="status-data" type="application/json">__STATUS_JSON__</script>
+<script>
+const S = JSON.parse(document.getElementById('status-data').textContent);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function ago(ts){
+  if(!ts) return '';
+  const d = (Date.now() - new Date(ts).getTime())/1000;
+  if(isNaN(d)) return '';
+  if(d < 60) return Math.max(0,Math.round(d)) + 's ago';
+  if(d < 3600) return Math.round(d/60) + 'm ago';
+  if(d < 86400) return Math.round(d/3600) + 'h ago';
+  return Math.round(d/86400) + 'd ago';
+}
+document.getElementById('sub').textContent =
+  (S.generated_at ? 'generated ' + new Date(S.generated_at).toLocaleTimeString() + ' · ' : '') + 'last ' + S.window_days + ' days';
+
+if(S.errors?.length){
+  document.getElementById('warning').innerHTML = `
+    <div style="background:#472e14;color:#ffda90;padding:14px;margin-bottom:16px;border-radius:10px;overflow-wrap:anywhere">
+      <strong>Incomplete snapshot — ${S.errors.length} ${S.errors.length === 1 ? 'source' : 'sources'} unreadable</strong>
+      <ul>${S.errors.map(message => `<li>${esc(message)}</li>`).join('')}</ul>
+    </div>`;
+}
+const T = S.totals;
+const todoPct = T.todo_total ? Math.round(100*T.todo_done/T.todo_total) : null;
+document.getElementById('stats').innerHTML = `
+  <div class="stat"><div class="v">${T.projects}</div><div class="k">projects active</div></div>
+  <div class="stat"><div class="v">${T.hermes_sessions}</div><div class="k">Hermes sessions</div></div>
+  <div class="stat"><div class="v">${T.codex_sessions}</div><div class="k">Codex sessions</div></div>
+  <div class="stat ${T.running ? 'run' : ''}"><div class="v">${T.running}</div><div class="k">estimated running</div></div>
+  <div class="stat">
+    <div class="v">${todoPct === null ? '—' : todoPct + '<small>%</small>'}</div>
+    <div class="k">todo ${T.todo_done}/${T.todo_total} across all lists</div>
+    ${todoPct === null ? '' : `<div class="bar"><i style="width:${todoPct}%"></i></div>`}
+  </div>`;
+
+function sessionRow(s, harness){
+  const running = s.state === 'running';
+  const badge = running
+    ? `<span class="badge running pulse" title="estimated from the snapshot">running</span>`
+    : s.state === 'open' ? `<span class="badge open">open</span>` : `<span class="badge done">done</span>`;
+  let label, meta = '';
+  if(harness === 'hermes'){
+    label = s.title || `untitled ${s.source || 'session'}`;
+    meta = [s.profile !== 'default' ? s.profile : null, s.source, s.model && s.model.split('/').pop(), ago(s.last_at)]
+      .filter(Boolean).map(esc).join(' · ');
+  } else {
+    label = s.subagent ? (s.nickname || (s.agent_path || '').split('/').pop() || 'subagent')
+                       : (s.originator || 'codex session');
+    meta = [s.subagent ? 'subagent' : null, s.model, s.tokens ? (Math.round(s.tokens/1000) + 'k tok') : null, ago(s.last_at)]
+      .filter(Boolean).map(esc).join(' · ');
+  }
+  return `<div class="row ${harness === 'codex' && s.subagent ? 'sub' : ''}">
+    <span class="t" title="${esc(label)}">${esc(label)}<span class="meta">${meta}</span></span>${badge}</div>`;
+}
+
+document.getElementById('grid').innerHTML = S.projects.map(p => {
+  const td = p.todo;
+  const hasList = td && td.file && td.pct != null;
+  p.hermes ??= [];
+  p.codex ??= [];
+  const hermes = p.hermes.length
+    ? `<div class="sec"><div class="seclabel"><span class="dot hermes"></span>Hermes · ${p.hermes_total}</div>
+        ${p.hermes.map(s => sessionRow(s,'hermes')).join('')}
+        ${p.hermes_total > p.hermes.length ? `<div class="more">+${p.hermes_total - p.hermes.length} older</div>` : ''}</div>` : '';
+  const codex = p.codex.length
+    ? `<div class="sec"><div class="seclabel"><span class="dot codex"></span>Codex · ${p.codex_total}</div>
+        ${p.codex.map(s => sessionRow(s,'codex')).join('')}
+        ${p.codex_total > p.codex.length ? `<div class="more">+${p.codex_total - p.codex.length} older</div>` : ''}</div>` : '';
+  return `<div class="card ${p.running ? 'run' : ''}">
+    <div class="chead">
+      <div><div class="pname">${esc(p.name)}</div><div class="ppath">${esc(p.path)}</div></div>
+      ${hasList ? `<div class="pct">${td.pct}<small>%</small></div>` : ''}
+    </div>
+    ${hasList ? `<div class="bar"><i style="width:${td.pct}%"></i></div>
+      <div class="todo-line"><span>${td.done} done · ${td.open} left</span><span class="ago">${ago(p.last_at)}</span></div>`
+      : `<div class="nolist">${td?.file ? 'no checkboxes' : td?.unreadable ? 'unreadable TODO' : 'no docs/TODO.md'} · last activity ${ago(p.last_at)}</div>`}
+    ${hermes}${codex}
+  </div>`;
+}).join('');
+
+setTimeout(() => location.reload(), 30000);
+</script>
+</body>
+</html>

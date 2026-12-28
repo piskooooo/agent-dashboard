@@ -1,0 +1,772 @@
+# Node.js is required only for the template execution test.
+import shutil
+import json
+import io
+import os
+import sqlite3
+import subprocess
+import unittest
+from contextlib import closing, redirect_stderr
+from unittest.mock import patch
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import collect  # noqa: E402
+
+
+def test_count_checkboxes_counts_open_done_and_nested():
+    text = """
+# TODO
+- [ ] one
+- [x] two
+  - [X] nested done
+* [ ] star open
+- [ ] 
+not a checkbox [ ] here
+"""
+    c = collect.count_checkboxes(text)
+    assert c == {"done": 2, "open": 2, "total": 4, "pct": 50}
+
+
+def test_count_checkboxes_empty():
+    c = collect.count_checkboxes("no boxes")
+    assert c["total"] == 0 and c["pct"] is None
+
+
+def test_git_root_walks_up():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d) / "repo"
+        (root / ".git").mkdir(parents=True)
+        deep = root / "a" / "b"
+        deep.mkdir(parents=True)
+        assert collect.git_root(deep) == root.resolve()
+
+
+def test_git_root_none_outside_repo():
+    with tempfile.TemporaryDirectory() as d:
+        assert collect.git_root(Path(d)) is None
+
+
+def test_project_for_path_collapses_codex_scratch():
+    scratch = Path.home() / "Documents" / "Codex" / "2026-12-26" / "some-slug"
+    p = collect.project_for_path(str(scratch))
+    assert p == Path.home() / "Documents" / "Codex" / "2026-12-26"
+
+
+def test_project_for_path_home_and_empty_are_no_project():
+    assert collect.project_for_path(str(Path.home())) is None
+    assert collect.project_for_path("") is None
+    assert collect.project_for_path("/private/var/folders/xx/T/worktree") is None
+
+
+def test_parse_codex_rollout_basic():
+    lines = [
+        {"timestamp": "2026-12-28T04:04:42Z", "type": "session_meta",
+         "payload": {"id": "abc", "cwd": "/x/proj", "originator": "Codex Desktop"}},
+        {"timestamp": "2026-12-28T04:04:43Z", "type": "turn_context", "payload": {"model": "gpt-6.3-astra"}},
+        {"timestamp": "2026-12-28T04:04:43Z", "type": "event_msg", "payload": {"type": "task_started"}},
+        {"timestamp": "2026-12-28T04:05:00Z", "type": "event_msg",
+         "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 1234}}}},
+        {"timestamp": "2026-12-28T04:06:00Z", "type": "event_msg", "payload": {"type": "task_complete"}},
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "rollout-x.jsonl"
+        f.write_text("\n".join(json.dumps(x) for x in lines))
+        s = collect.parse_codex_rollout(f)
+    assert s["id"] == "abc" and s["cwd"] == "/x/proj"
+    assert s["last_event"] == "task_complete"
+    assert s["tokens"] == 1234 and s["model"] == "gpt-6.3-astra"
+    assert s["subagent"] is False
+
+
+def test_parse_codex_rollout_subagent():
+    lines = [
+        {"timestamp": "2026-12-28T04:04:42Z", "type": "session_meta",
+         "payload": {"id": "sub1", "cwd": "/x/proj", "originator": "Codex Desktop",
+                     "source": {"subagent": {"thread_spawn": {
+                         "parent_thread_id": "root1", "agent_path": "/root/review", "agent_nickname": "Hume"}}}}},
+        {"timestamp": "2026-12-28T04:04:43Z", "type": "event_msg", "payload": {"type": "task_started"}},
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "rollout-sub.jsonl"
+        f.write_text("\n".join(json.dumps(x) for x in lines))
+        s = collect.parse_codex_rollout(f)
+    assert s["subagent"] is True and s["parent_id"] == "root1"
+    assert s["nickname"] == "Hume" and s["last_event"] == "task_started"
+
+
+def test_find_todo_docs_first():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "docs").mkdir()
+        (root / "docs" / "TODO.md").write_text("- [x] a\n- [ ] b\n")
+        (root / "TODO.md").write_text("- [ ] root\n")
+        assert collect.find_todo(root) == root / "docs" / "TODO.md"
+        assert collect.load_todo(root)["pct"] == 50
+
+
+def test_load_todo_empty_path_is_empty_even_if_cwd_has_todo():
+    assert collect.load_todo(Path("."))["file"] is None
+    assert collect.load_todo(Path(""))["file"] is None
+
+
+def test_projects_with_todo_lists_only_listed_repos():
+    with tempfile.TemporaryDirectory() as d:
+        docs = Path(d)
+        (docs / "has").mkdir()
+        (docs / "has" / "docs").mkdir()
+        (docs / "has" / "docs" / "TODO.md").write_text("- [ ] a\n")
+        (docs / "hasnot").mkdir()
+        (docs / "file.txt").write_text("x")
+        assert collect.projects_with_todo(docs) == [docs / "has"]
+
+
+TEMPLATE = Path(collect.__file__).with_name('template.html')
+
+
+def snapshot(root):
+    with patch.multiple(collect, HERMES_HOME=root, CODEX_HOME=root, DOCS_DIR=root):
+        return collect.build_status()
+
+
+def test_reserved_path():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d) / 'a?#%'
+        root.mkdir()
+        (Path(d) / 'a').touch()
+        with closing(sqlite3.connect(root / 'state.db')) as db:
+            db.execute('pragma user_version=42')
+        with collect._connect_ro(root / 'state.db') as con:
+            assert con.execute('pragma user_version').fetchone() == (42,)
+
+
+def test_wal_fallback():
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / 'state.db'
+        connect = sqlite3.connect
+        with closing(connect(path)) as db:
+            db.execute('create table t(x)')
+            db.execute('pragma journal_mode=wal').fetchone()
+            db.execute('insert into t values (42)')
+            db.commit()
+            with patch.object(subprocess, 'run', side_effect=OSError('no clone')), \
+                    patch.object(collect, 'HOME', Path(d)):
+                with collect._connect_ro(path) as con:
+                    private = Path(con.execute('pragma database_list').fetchone()[2])
+                    assert private.parent.parent.samefile(Path(d)/'Library/Caches/agent-dashboard/scratch')
+                    assert con.execute('select x from t').fetchone() == (42,)
+                assert not private.parent.exists()
+
+
+def committed(db):
+    db.execute('''create table sessions(id,source,title,display_name,git_repo_root,cwd,
+        last_activity_at,started_at,last_activity_description,end_reason,message_count,model)''')
+    db.execute('pragma journal_mode=wal').fetchone()
+    db.execute('insert into sessions(id,started_at) values (42,?)', (collect.time.time(),))
+    db.commit()
+
+
+def test_rollback_spill():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        path = root/'state.db'
+        with closing(sqlite3.connect(path)) as db:
+            committed(db)
+            assert db.execute('pragma journal_mode=delete').fetchone() == ('delete',)
+            db.execute('pragma cache_size=5')
+            db.execute('pragma cache_spill=5')
+            db.executemany('insert into sessions(id,started_at,title) values (?,?,?)',
+                           ((i, collect.time.time(), 'x'*3000) for i in range(100, 400)))
+            db.commit()
+            original = path.read_bytes()
+            db.execute('update sessions set started_at=1234567890.5 where id >= 100')
+            assert (root/'state.db-journal').exists() and path.read_bytes() != original
+            with redirect_stderr(io.StringIO()) as err:
+                status = snapshot(root)
+            assert not status['totals']['hermes_sessions'], status['totals']
+            assert str(path) in str(status['errors']) and 'unstable' in err.getvalue()
+            db.rollback()
+            assert snapshot(root)['totals']['hermes_sessions'] == 301
+
+
+def test_missing_shm():
+    check_source(False)
+
+
+def test_stale_shm():
+    check_source(True)
+
+
+def check_source(stale):
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)/'source'
+        root.mkdir()
+        with closing(sqlite3.connect(Path(d)/'state.db')) as db:
+            committed(db)
+            for name in ('state.db', 'state.db-wal'):
+                shutil.copyfile(Path(d)/name, root/name)
+        if stale:
+            (root/'state.db-shm').write_bytes(bytes(32768))
+        def entries():
+            return {p.name: (p.stat().st_mtime_ns, p.read_bytes() if p != root else None)
+                    for p in [root, *root.iterdir()]}
+        before = entries()
+        assert snapshot(root)['totals']['hermes_sessions'] == 1
+        assert entries() == before
+
+
+def test_wal_appears():
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d)/'state.db'
+        with closing(sqlite3.connect(path)) as db:
+            committed(db)
+            assert db.execute('pragma wal_checkpoint(truncate)').fetchone()[0] == 0
+        for suffix in ('-wal', '-shm'):
+            path.with_name(path.name + suffix).unlink(missing_ok=True)
+        signature = collect._signature
+        with closing(sqlite3.connect(path)) as writer:
+            def commit(files):
+                result = signature(files)
+                if len(result) == 1:
+                    writer.execute('insert into sessions(id,started_at) values (43,?)', (collect.time.time(),))
+                    writer.commit()
+                return result
+            with patch.object(collect, '_signature', commit):
+                status = snapshot(Path(d))
+            assert writer.total_changes == 1
+            assert status['totals']['hermes_sessions'] == 2 or str(path) in str(status['errors'])
+
+
+def test_checkpoint_copy():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        path = root/'state.db'
+        real = path.resolve()  # collector resolves; TMPDIR may be a /var -> /private/var symlink
+        connect, copy = sqlite3.connect, shutil.copyfile
+        with closing(connect(path)) as db:
+            committed(db)
+            attempts = []
+            def checkpoint(src, dst):
+                copy(src, dst)
+                if Path(src).resolve() == real:
+                    attempts.append(src)
+                    if len(attempts) == 1:
+                        assert db.execute('pragma wal_checkpoint(truncate)').fetchone()[0] == 0
+            def churn(src, dst):
+                copy(src, dst)
+                if Path(src).resolve() == real:
+                    attempts.append(src)
+                    db.execute('insert into sessions(id) values (99)')
+                    db.commit()
+            with patch.object(subprocess, 'run', side_effect=OSError), patch.object(shutil, 'copyfile', checkpoint):
+                status = snapshot(root)
+                assert status['totals']['hermes_sessions'] == 1 and not status['errors']
+                attempts.clear()
+                err = io.StringIO()
+                with patch.object(shutil, 'copyfile', churn), redirect_stderr(err):
+                    status = snapshot(root)
+                assert len(attempts) == 3 and not status['totals']['hermes_sessions']
+                assert 'unstable' in err.getvalue() and str(path) in str(status['errors'])
+
+
+def test_protected_tmpdir():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        protected = root/'.codex'
+        protected.mkdir()
+        (root/'state.db').write_bytes(b'bad database')
+        copy = shutil.copyfile
+        def check(src, dst):
+            assert protected.resolve() not in Path(dst).resolve().parents
+            return copy(src, dst)
+        with patch.dict(os.environ, TMPDIR=str(protected)), patch.object(tempfile, 'tempdir', str(protected)), \
+                patch.object(collect, 'CODEX_HOME', protected), patch.object(shutil, 'copyfile', check):
+            errors = []
+            collect.load_hermes(root, 0, errors)
+            assert errors
+
+
+def test_tmpdir_cli():
+    with tempfile.TemporaryDirectory() as d:
+        home = Path(d)
+        source, protected, loop = home/'.hermes', home/'.codex', home/'loop'
+        source.mkdir()
+        protected.mkdir()
+        loop.symlink_to(loop)
+        (home/'template.html').write_text('test')
+        (source/'state.db').write_bytes(b'bad database')
+        stamp = protected.stat().st_mtime_ns
+        for tmp in (loop, protected):
+            subprocess.run([sys.executable, collect.__file__, '--out-dir', d], check=True,
+                           env=dict(os.environ, HOME=d, TMPDIR=str(tmp)))
+            assert protected.stat().st_mtime_ns == stamp and not list(protected.iterdir())
+            assert loop.is_symlink() and 'state.db' in str(json.loads((home/'status.json').read_text())['errors'])
+            assert (home/'Library/Caches/agent-dashboard/scratch').stat().st_mode & 0o777 == 0o700
+
+
+def test_protected_scratch_parent():
+    with tempfile.TemporaryDirectory() as d:
+        home = Path(d)
+        root = home/'.hermes'
+        root.mkdir()
+        (home/'Library').symlink_to(root)
+        with closing(sqlite3.connect(root/'state.db')) as db:
+            committed(db)
+        with patch.object(collect, 'HOME', home), redirect_stderr(io.StringIO()) as err:
+            status = snapshot(root)
+        assert 'state.db' in str(status['errors']) and 'state.db' in err.getvalue()
+        assert not (root/'Caches').exists()
+
+
+def test_discovery_errors():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        with closing(sqlite3.connect(root/'state.db')) as db:
+            committed(db)
+        profiles = root/'profiles'
+        invalid = profiles/'bad'/'state.db'
+        invalid.mkdir(parents=True)
+        for target in (invalid, profiles):
+            err = io.StringIO()
+            if target == profiles:
+                profiles.chmod(0)
+            try:
+                with redirect_stderr(err), patch.multiple(collect, HERMES_HOME=root,
+                                                           CODEX_HOME=root/'c', DOCS_DIR=root/'docs'):
+                    status = collect.build_status()
+            finally:
+                profiles.chmod(0o700)
+            assert status['totals']['hermes_sessions'] == 1
+            assert str(target) in str(status['errors']) and str(target) in err.getvalue()
+
+
+def test_unreadable():
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / 'state.db').write_bytes(b'bad database')
+        assert 'state.db' in str(snapshot(Path(d))['errors'])
+
+
+def refused(root, out):
+    err = io.StringIO()
+    with patch.multiple(collect, HERMES_HOME=root/'h', CODEX_HOME=root/'c', DOCS_DIR=root), redirect_stderr(err):
+        try:
+            collect.main(['--out-dir', str(out)])
+        except SystemExit as exc:
+            return bool(exc.code and 'refus' in err.getvalue().lower())
+    return False
+
+
+def test_output_links():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root/'template.html').write_text('test')
+        target = root/'target'
+        results = []
+        for name, link in [('status.json', os.symlink), ('dashboard.html', os.link)]:
+            target.write_text('keep')
+            out = root/name
+            out.unlink(missing_ok=True)
+            link(target, out)
+            results.append(refused(root, root) and target.read_text() == 'keep')
+            out.unlink()
+        assert all(results)
+
+
+def test_protected_output():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        results = []
+        for name in ('h', 'c'):
+            out = root/name/'nested'
+            out.mkdir(parents=True)
+            (out/'template.html').write_text('test')
+            alias = root/(name+'link')
+            alias.symlink_to(out)
+            results.append(refused(root, alias) and not (out/'status.json').exists())
+        assert all(results)
+
+
+def test_alternate_case():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root/'h').mkdir()
+        if not (root/'H').exists():
+            (root/'H').symlink_to(root/'h')
+        (root/'H'/'template.html').write_text('test')
+        assert refused(root, root/'H')
+
+
+def test_output_swap():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        out, protected = root/'out', root/'c'
+        for p in (out, protected):
+            p.mkdir()
+            (p/'template.html').write_text('test')
+        def swap(days):
+            out.rename(root/'saved')
+            out.symlink_to(protected)
+            return build(days)
+        build = collect.build_status
+        with patch.object(collect, 'build_status', swap):
+            refused(root, out)
+        assert sorted(p.name for p in protected.iterdir()) == ['template.html']
+
+
+def test_template_link():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root/'template.html').symlink_to(TEMPLATE)
+        outputs = (root/'status.json', root/'dashboard.html')
+        for output in outputs:
+            output.write_text('unchanged')
+        result = subprocess.run([sys.executable, collect.__file__, '--out-dir', d],
+                                env=dict(os.environ, HOME=d), capture_output=True, text=True)
+        assert result.returncode != 0 and 'Traceback' not in result.stderr, result.stderr
+        assert 'Refusing' in result.stderr and 'template.html' in result.stderr
+        assert all(output.read_text() == 'unchanged' for output in outputs)
+
+
+def test_timestamp_cli():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        sessions = root/'.codex'/'sessions'
+        sessions.mkdir(parents=True)
+        shutil.copyfile(TEMPLATE, root/'template.html')
+        for name, stamp in [('good', collect.iso(collect.time.time())), ('bad','9999-12-31T23:59:59-23:59')]:
+            f = sessions/(name+'.jsonl')
+            f.write_text(json.dumps({'type':'session_meta','timestamp':stamp,'payload':{'id':name}}))
+        subprocess.run([sys.executable, collect.__file__, '--out-dir', d], env=dict(os.environ, HOME=d), check=True)
+        status = json.loads((root/'status.json').read_text())
+        rows = {s['id']:s for s in status['projects'][0]['codex']}
+        assert set(rows) == {'good','bad'} and status['totals']['codex_sessions'] == 2
+        assert rows['bad']['last_at'] == rows['bad']['started_at'] == collect.iso(f.stat().st_mtime)
+
+
+def test_malformed():
+    with tempfile.TemporaryDirectory() as d:
+        sessions = Path(d)/'sessions'
+        sessions.mkdir()
+        rows = [None, {'type':'session_meta','payload':[1]},
+                {'type':'session_meta','payload':{'id':'ok','cwd':[1]}},
+                {'type':'token_usage_record','payload':{'usage':{'total_tokens':'bad'}}},
+                {'type':'event_msg','payload':{'type':'token_count','info':[1]}},
+                {'type':'token_usage_record','payload':{'usage':{'total_tokens':13}}}]
+        (sessions/'x.jsonl').write_text('\n'.join(map(json.dumps, rows)))
+        s = snapshot(Path(d))['projects'][0]['codex'][0]
+        assert s['cwd'] == '' and s['tokens'] == 13
+
+
+def test_running():
+    with tempfile.TemporaryDirectory() as d:
+        sessions = Path(d)/'sessions'
+        sessions.mkdir()
+        now = collect.time.time()
+        for name in ('fresh','stale','aborted'):
+            f = sessions/(name+'.jsonl')
+            events = ['task_started'] + (['turn_aborted'] if name == 'aborted' else [])
+            rows = [{'type':'session_meta','payload':{'id':name}}]
+            rows.extend({'timestamp':collect.iso(now),'type':'event_msg','payload':{'type':e}} for e in events)
+            f.write_text('\n'.join(map(json.dumps, rows)))
+            if name == 'stale':
+                os.utime(f, (now-901, now-901))
+        states = {s['id']:s['state'] for s in snapshot(Path(d))['projects'][0]['codex']}
+        assert states == {'fresh':'running','stale':'open','aborted':'done'}, states
+
+
+def test_exact_total():
+    with tempfile.TemporaryDirectory() as d:
+        with closing(sqlite3.connect(Path(d)/'state.db')) as db:
+            db.execute('''create table sessions(id,source,title,display_name,git_repo_root,cwd,
+                last_activity_at,started_at,last_activity_description,end_reason,message_count,model)''')
+            db.executemany('insert into sessions(id,started_at) values (?,?)',
+                           [(i, collect.time.time()) for i in range(205)])
+            db.commit()
+        status = snapshot(Path(d))
+        card = status['projects'][0]
+        assert status['totals']['hermes_sessions'] == card['hermes_total'] == 205
+        assert len(card['hermes']) == 12
+
+
+def test_embed():
+    data = {'hermes':[{'title':'<!-- <script> hello </script>'}]}
+    html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
+    payload = html.split('application/json">')[1].split('</script>')[0]
+    assert '<' not in payload and json.loads(payload) == data
+
+
+def test_partial_sources():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        sessions = root/'sessions'
+        blocked = sessions/'blocked'
+        blocked.mkdir(parents=True)
+        bad = sessions/'bad.jsonl'
+        for file in (bad, sessions/'good.jsonl', blocked/'hidden.jsonl'):
+            file.write_text('{"type":"session_meta","payload":{"id":"ok"}}')
+        docs = root/'Documents'
+        todo = docs/'project'/'TODO.md'
+        todo.parent.mkdir(parents=True)
+        (todo.parent/'.git').mkdir()
+        todo.write_text('- [x] one\n- [ ] two')
+        err = io.StringIO()
+        targets = (bad, blocked, todo)
+        try:
+            for path in targets:
+                path.chmod(0)
+            with redirect_stderr(err), patch.multiple(collect, HERMES_HOME=root/'h', CODEX_HOME=root, DOCS_DIR=docs):
+                status = collect.build_status()
+        finally:
+            for path in targets:
+                path.chmod(0o700)
+        assert status['totals']['codex_sessions'] == 1
+        assert len(status['errors']) == 3, status['errors']
+        td, = [p['todo'] for p in status['projects'] if p['name'] == 'project']
+        assert td['unreadable'] and td['file'] is None and td['done'] == td['total'] == 0
+        for path in targets:
+            assert any(str(path) in msg and msg in err.getvalue() for msg in status['errors'])
+
+
+def fixture_status(root, bad):
+    err = io.StringIO()
+    with redirect_stderr(err), patch.multiple(collect, HERMES_HOME=root/'h', CODEX_HOME=root,
+                                             DOCS_DIR=root/'Documents'):
+        status = collect.build_status()
+    assert any(str(bad) in msg and msg in err.getvalue() for msg in status['errors']), bad
+    return status
+
+
+def check_todo_layout(kind):
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d).resolve()
+        repo = root/'Documents'/'repo'
+        link = repo/'docs'/'TODO.md'
+        link.parent.mkdir(parents=True)
+        (repo/'.git').mkdir()
+        fallback = repo/'TODO.md'
+        fallback.write_text('- [x] fallback\n- [ ] left')
+        if kind == 'docs-file':
+            link.parent.rmdir()
+            link.parent.touch()
+        elif kind == 'directory':
+            link.mkdir()
+        elif kind == 'readable':
+            (repo/'list').write_text('- [x] one\n- [x] two')
+            link.symlink_to('../list')
+        else:
+            link.symlink_to(kind)
+        if kind in ('readable', 'docs-file'):
+            with patch.multiple(collect, HERMES_HOME=root/'h', CODEX_HOME=root, DOCS_DIR=repo.parent):
+                status = collect.build_status()
+            assert not status['errors'], status['errors']
+        else:
+            status = fixture_status(root, link)
+        project, = status['projects']
+        td = project['todo']
+        selected = link if kind == 'readable' else fallback
+        assert td['file'] and Path(td['file']).resolve() == selected.resolve(), td
+        assert (td['done'], td['total']) == (2 if kind == 'readable' else 1, 2)
+
+
+def test_todo_readable_link():
+    check_todo_layout('readable')
+
+
+def test_todo_dangling():
+    check_todo_layout('missing')
+
+
+def test_todo_hardlinked_relative_symlinks():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d).resolve()
+        repo = root/'Documents'/'repo'
+        link = repo/'docs'/'TODO.md'
+        link.parent.mkdir(parents=True)
+        (repo/'.git').mkdir()
+        (repo/'list').write_text('- [x] done\n')
+        link.symlink_to('list')
+        fallback = repo/'TODO.md'
+        os.link(link, fallback, follow_symlinks=False)
+        project, = fixture_status(root, link)['projects']
+        td = project['todo']
+        assert td['file'] == str(fallback), td
+        assert (td['done'], td['total']) == (1, 1)
+
+
+def test_todo_loop():
+    check_todo_layout('TODO.md')
+
+
+def test_todo_directory():
+    check_todo_layout('directory')
+
+
+def test_docs_file():
+    check_todo_layout('docs-file')
+
+
+def test_codex_link_dir():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        normal = root/'sessions'/'normal'
+        normal.mkdir(parents=True)
+        for folder in (normal, root):
+            (folder/'rollout.jsonl').write_text('{"type":"session_meta","payload":{"id":"ok"}}')
+        link = normal.parent/'linked'
+        link.symlink_to(root)
+        assert fixture_status(root, link)['totals']['codex_sessions'] == 1
+
+
+def check_codex_entry(kind):
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d).resolve()
+        sessions = root/'sessions'
+        sessions.mkdir()
+        good = sessions/'good.jsonl'
+        good.write_text('{"type":"session_meta","payload":{"id":"ok"}}')
+        bad = sessions/'rollout-x.jsonl'
+        if kind == 'denied':
+            bad = sessions/'2026'
+            target = root/'blocked'/'date'
+            target.mkdir(parents=True)
+            bad.symlink_to(target)
+            target.parent.chmod(0)
+        else:
+            bad.mkdir()
+            if kind == 'populated':
+                shutil.copyfile(good, bad/'nested.jsonl')
+        try:
+            status = fixture_status(root, bad)
+            assert status['totals']['codex_sessions'] == 1
+            assert status['projects'][0]['codex'][0]['id'] == 'ok'
+        finally:
+            if kind == 'denied':
+                target.parent.chmod(0o700)
+
+
+def test_codex_denied_link():
+    check_codex_entry('denied')
+
+
+def test_empty_rollout_directory():
+    check_codex_entry('empty')
+
+
+def test_populated_rollout_directory():
+    check_codex_entry('populated')
+
+
+def test_rollout_fifo():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        fifo = root/'.codex'/'sessions'/'rollout.jsonl'
+        fifo.parent.mkdir(parents=True)
+        os.mkfifo(fifo)
+        shutil.copyfile(TEMPLATE, root/'template.html')
+        result = subprocess.run([sys.executable, collect.__file__, '--out-dir', d],
+                                env=dict(os.environ, HOME=d), capture_output=True, text=True, timeout=3)
+        errors = json.loads((root/'status.json').read_text())['errors']
+        assert any(str(fifo) in msg and msg in result.stderr for msg in errors)
+        with patch('builtins.open', wraps=open) as opened, patch('os.open', wraps=os.open) as raw:
+            assert not collect.load_codex(fifo.parent.parent, 0, [])
+        for call in opened.call_args_list + raw.call_args_list:
+            assert Path(call.args[0]).resolve() != fifo.resolve(), call
+
+
+def test_denied_git_metadata():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d).resolve()
+        repo = root/'Documents'/'repo'
+        repo.mkdir(parents=True)
+        (repo/'TODO.md').write_text('- [ ] item')
+        exists = Path.exists
+
+        def checked(path):
+            if path == repo/'.git':
+                raise PermissionError(str(path))
+            return exists(path)
+
+        with patch.object(Path, 'exists', checked), patch.multiple(collect, HERMES_HOME=root/'h',
+                                                                  CODEX_HOME=root, DOCS_DIR=repo.parent):
+            assert not collect.build_status()['projects']
+
+
+def test_linked_db_wal():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        target = root/'real.db'
+        (root/'state.db').symlink_to(target)
+        with closing(sqlite3.connect(target)) as db:
+            committed(db)
+            rows = collect.load_hermes(root, 0)
+            assert [(s['profile'], s['id']) for s in rows] == [('default', 42)]
+
+
+def test_loop_cwd():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        loop = root/'loop'
+        loop.symlink_to(loop)
+        shutil.copyfile(TEMPLATE, root/'template.html')
+        (root/'h').mkdir()
+        with closing(sqlite3.connect(root/'h'/'state.db')) as db:
+            committed(db)
+            db.execute('update sessions set cwd=?', (str(loop),))
+            db.commit()
+        with patch.multiple(collect, HERMES_HOME=root/'h', CODEX_HOME=root/'c', DOCS_DIR=root/'docs'):
+            collect.main(['--out-dir', d])
+        status = json.loads((root/'status.json').read_text())
+        project, = status['projects']
+        assert not status['errors'] and project['name'] == '(no project)' and project['hermes'][0]['id'] == 42
+
+
+def test_invalid_inputs():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        template = root/'template.html'
+        template.mkdir()
+        for case in ('missing', 'directory', 'decode'):
+            if case == 'decode':
+                template.rmdir()
+                template.write_bytes(b'\xff')
+            out = root/'missing' if case == 'missing' else root
+            result = subprocess.run([sys.executable, collect.__file__, '--out-dir', out],
+                                    env=dict(os.environ, HOME=d), capture_output=True, text=True)
+            assert result.returncode and 'Refusing' in result.stderr and 'Traceback' not in result.stderr, result.stderr
+            assert ('missing' if case == 'missing' else 'template.html') in result.stderr
+            assert not any((root/name).exists() for name in ('status.json', 'dashboard.html'))
+
+
+def test_template():
+    if shutil.which('node') is None:
+        print('SKIP test_template: Node.js not found')
+        raise unittest.SkipTest('Node.js not found')
+    data = {'totals':{}, 'projects':[{'todo':{'file':None,'unreadable':True}},
+                                     {'todo':{'file':'a','pct':None}},
+                                     {'todo':{'file':'b','pct':0},'codex':None}]}
+    html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
+    script = html.split('<script>')[1].split('</script>')[0]
+    js = '''const nodes = {'status-data':{textContent:process.argv[1]}};
+    const document = {getElementById:id => nodes[id] ??= {}};
+    const setTimeout = () => {};''' + script + '''
+    console.log(JSON.stringify(nodes));'''
+    nodes = json.loads(subprocess.check_output(['node','-e',js,json.dumps(data)]))
+    assert 'Invalid Date' not in nodes['sub']['textContent']
+    grid = nodes['grid']['innerHTML']
+    assert 'unreadable TODO' in grid and 'no checkboxes' in grid
+    assert grid.count('class="bar"') == 1 and 'width:0%' in grid and 'null%' not in grid
+    assert not nodes.get('warning', {}).get('innerHTML')
+    data['errors'] = ['<bad>', 'a&b']
+    nodes = json.loads(subprocess.check_output(['node','-e',js,json.dumps(data)]))
+    warning = nodes['warning']['innerHTML']
+    assert 'Incomplete snapshot — 2' in warning and '&lt;bad&gt;' in warning and 'a&amp;b' in warning
+    assert html.index('id="warning"') < html.index('id="stats"')
+
+
+if __name__ == '__main__':
+    suite = unittest.TestSuite(unittest.FunctionTestCase(f) for n, f in globals().items()
+                               if n.startswith('test_') and callable(f))
+    sys.exit(not unittest.TextTestRunner().run(suite).wasSuccessful())
