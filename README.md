@@ -94,16 +94,11 @@ Projects without one keep the text-only tile.
 
 The left rail is a shelf of project carts (icon, name, activity dot, TODO %).
 Clicking a cart loads it into the console unit pinned at the bottom-left: the
-cart sits in the slot and two controller buttons start a chat for that folder —
-Controller 1 opens Hermes Desktop (`hermes desktop --cwd <project>`), Controller
-2 opens Codex. The main stage shows the selected project's sessions and TODO.
-
-The launcher links use a custom URL scheme, `hermesdash://open?c=hermes|codex&p=<path>`.
-On the CachyOS desktop this is handled by `~/.local/bin/hermesdash-handler`
-(registered via `~/.local/share/applications/hermesdash-handler.desktop` and
-`xdg-mime default`). It only accepts under `/Users/pisko/` and `/Volumes/Projects/`,
-runs `hermes desktop --skip-build --cwd <path>` for Hermes and `kitty ssh -t
-m6-mac-mini 'cd <path> && codex'` for Codex.
+cart sits in the slot and two decorative controller pads sit below it
+(Controller 1 · Hermes, Controller 2 · Codex). The main stage on the right shows
+the selected project's sessions and TODO. The view is purely visual — the
+controller pads do not launch anything; chats are started in the Hermes / Codex
+desktop apps as usual.
 
 ## Progress bar
 

@@ -97,12 +97,12 @@
   .console .slot.have{border-style:solid;color:var(--text);background:var(--card)}
   .console .slot .ico{width:24px;height:24px;border-radius:5px;object-fit:contain;flex:none;background:#0e131c}
   .console .ctrls{display:flex;gap:8px}
-  .console .ctrl{flex:1;display:flex;flex-direction:column;align-items:center;gap:1px;text-decoration:none;
+  .console .ctrl{flex:1;display:flex;flex-direction:column;align-items:center;gap:1px;user-select:none;
     color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:9px;
     padding:6px 6px;font-size:12px;font-weight:600}
+  .console .ctrl.c1{border-color:rgba(62,207,178,.35)}
+  .console .ctrl.c2{border-color:rgba(155,140,255,.35)}
   .console .ctrl small{color:var(--faint);font-size:10px;font-weight:500}
-  .console .ctrl.c1:hover{border-color:var(--hermes)}
-  .console .ctrl.c2:hover{border-color:var(--codex)}
   .console .nofolder{color:var(--faint);font-size:11px;padding:0 2px}
 
   /* expanded detail */
@@ -638,18 +638,15 @@ function detailView(){
 function consoleView(){
   if (expanded === SCRATCH_KEY){
     if (!scratchVisibleList().length) return `<div class="slot">insert a cart…</div>`;
-    return `<div class="slot have"><span>Scratch</span></div><div class="nofolder">Scratch is an aggregate — no single folder to launch.</div>`;
+    return `<div class="slot have"><span>Scratch</span></div><div class="nofolder">Scratch is an aggregate of folded projects.</div>`;
   }
   const p = selectedProject();
   if (!p || !cartVisible(p)) return `<div class="slot">insert a cart…</div>`;
-  const path = p.path || '';
-  const slot = `<div class="slot have" title="${esc(path)}">${p.icon ? `<img class="ico" src="${esc(p.icon)}" alt="">` : ''}<span>${esc(displayName(p))}</span></div>`;
-  if (!path) return `${slot}<div class="nofolder">No project folder for this cart — nothing to launch.</div>`;
-  const link = c => `hermesdash://open?c=${c}&p=${encodeURIComponent(path)}`;
+  const slot = `<div class="slot have" title="${esc(p.path || '')}">${p.icon ? `<img class="ico" src="${esc(p.icon)}" alt="">` : ''}<span>${esc(displayName(p))}</span></div>`;
   return `${slot}
-    <div class="ctrls">
-      <a class="ctrl c1" href="${esc(link('hermes'))}">Controller 1<small>Hermes</small></a>
-      <a class="ctrl c2" href="${esc(link('codex'))}">Controller 2<small>Codex</small></a>
+    <div class="ctrls" aria-hidden="true">
+      <span class="ctrl c1">Controller 1<small>Hermes</small></span>
+      <span class="ctrl c2">Controller 2<small>Codex</small></span>
     </div>`;
 }
 

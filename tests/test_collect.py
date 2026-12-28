@@ -1008,12 +1008,13 @@ def test_template():
     assert 'class="ico"' not in tile['/tmp/beta']
     assert 'class="cico"' in det['alpha <zz>'] and 'class="cico"' not in det['beta']
     con = out['con']
-    assert 'insert a cart' in con['empty'] and 'hermesdash' not in con['empty']
-    assert 'hermesdash://open?c=hermes&amp;p=%2Ftmp%2Falpha' in con['alpha']
-    assert 'hermesdash://open?c=codex&amp;p=%2Ftmp%2Falpha' in con['alpha']
+    assert 'insert a cart' in con['empty']
     assert 'Controller 1' in con['alpha'] and 'Controller 2' in con['alpha']
-    assert 'alpha &lt;zz&gt;' in con['alphaDetail'] and 'hermesdash' in con['alpha']
-    assert 'hermesdash://open?c=hermes&amp;p=%2Ftmp%2Fbeta' in con['beta']
+    assert 'alpha &lt;zz&gt;' in con['alpha']
+    assert 'alpha &lt;zz&gt;' in con['alphaDetail']
+    # purely visual: the console never renders a launch link
+    for k in ('empty', 'alpha', 'beta'):
+        assert 'hermesdash' not in con[k] and '<a ' not in con[k]
     assert 'no list' in tile['/tmp/beta'] and 'no checkboxes' not in tile['/tmp/beta']
     assert 'unreadable' in tile['/tmp/gamma'] and 'no list' not in tile['/tmp/gamma']
     assert 'no checkboxes' in tile['/tmp/delta'] and 'no list' not in tile['/tmp/delta']
