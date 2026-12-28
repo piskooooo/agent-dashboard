@@ -35,11 +35,34 @@ DOCS_DIR = HOME / "Documents"
 
 CHECK_OPEN = re.compile(r"^[ \t]*[-*+][ \t]+\[[ ]\][ \t]+(.+)$", re.M)
 CHECK_DONE = re.compile(r"^[ \t]*[-*+][ \t]+\[[xX]\][ \t]+(.+)$", re.M)
+CHECK_ITEM = re.compile(r"^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]+(.+)$", re.M)
 
 ACTIVE_WINDOW_S = 900  # "running" = open/task_started with activity within 15 min
+LAST_ACTION_MAX = 140  # single-line summary shown for running sessions
 
 
 # ---------- pure helpers ----------
+
+def format_last_action(text: str, role: str | None = None) -> str:
+    """Collapse to one plain line, optional 'role: ' prefix, cap at LAST_ACTION_MAX."""
+    s = re.sub(r"\s+", " ", text or "").strip()
+    if not s:
+        return ""
+    if role:
+        s = f"{role}: {s}"
+    if len(s) > LAST_ACTION_MAX:
+        s = s[:LAST_ACTION_MAX - 1].rstrip() + "…"
+    return s
+
+def checkbox_items(text: str, limit: int = 500) -> list[dict]:
+    """Checkbox lines in file order: [{'done': bool, 'text': str}] (same rule as count_checkboxes)."""
+    items = []
+    for m in CHECK_ITEM.finditer(text):
+        if len(items) >= limit:
+            break
+        items.append({"done": m.group(1) in "xX", "text": m.group(2).strip()[:400]})
+    return items
+
 
 def count_checkboxes(text: str) -> dict:
     done = len(CHECK_DONE.findall(text))
@@ -109,6 +132,29 @@ def _todo_candidates(project_dir: Path):
         if key not in seen:
             seen.add(key)
             yield cand, None
+    # Fallback: other checklist names (PROJECT_TODO.md, product-todo.md, backlog-todo.md ...)
+    # in docs/ then the repo root, in name order so the pick is deterministic.
+    for folder in (project_dir / "docs", project_dir):
+        try:
+            entries = sorted(folder.iterdir(), key=lambda p: (p.name.lower(), p.name))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            yield folder, exc
+            continue
+        for cand in entries:
+            lower = cand.name.lower()
+            if not lower.endswith(".md") or "todo" not in lower:
+                continue
+            try:
+                info = cand.lstat()
+            except OSError as exc:
+                yield cand, exc
+                continue
+            key = (info.st_dev, info.st_ino, str(cand.parent))
+            if key not in seen:
+                seen.add(key)
+                yield cand, None
 
 
 def find_todo(project_dir: Path) -> Path | None:
@@ -131,6 +177,40 @@ def _tokens(usage):
         return 0
 
 
+def _codex_message_text(content):
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    for item in content:
+        if isinstance(item, dict):
+            text = item.get("text")
+            if isinstance(text, str) and text.strip():
+                parts.append(text)
+    return " ".join(parts)
+
+
+def hermes_last_action(con, session_id):
+    """Latest non-empty message as 'role: text' from an already-cloned DB."""
+    try:
+        rows = con.execute(
+            "select role, content, timestamp from messages "
+            "where session_id = ? and content is not null and trim(content) <> '' "
+            "order by coalesce(timestamp, 0) desc, id desc limit 20",
+            (session_id,),
+        ).fetchall()
+    except sqlite3.Error:
+        return "", None
+    for role, content, ts in rows:
+        if not isinstance(content, str):
+            continue
+        action = format_last_action(content, role if isinstance(role, str) else None)
+        if action:
+            return action, iso(ts) if isinstance(ts, (int, float)) else None
+    return "", None
+
+
 def parse_codex_rollout(path: Path, cutoff: float | None = None, errors=None) -> dict | None:
     """Read a Codex rollout .jsonl and return a session summary."""
     meta = None
@@ -139,6 +219,8 @@ def parse_codex_rollout(path: Path, cutoff: float | None = None, errors=None) ->
     last_event = None
     tokens = 0
     model = None
+    last_action = ""
+    last_action_at = None
     try:
         if not stat.S_ISREG(path.lstat().st_mode):
             raise OSError('not a regular file')
@@ -178,6 +260,20 @@ def parse_codex_rollout(path: Path, cutoff: float | None = None, errors=None) ->
                     elif et == "token_count":
                         info = _object(payload.get('info'))
                         tokens = max(tokens, _tokens(info.get('total_token_usage')))
+                elif t == "response_item":
+                    rt = payload.get("type")
+                    action = None
+                    if rt == "message" and payload.get("role") == "assistant":
+                        action = format_last_action(_codex_message_text(payload.get("content")))
+                    elif rt in ("function_call", "custom_tool_call"):
+                        tool = _text(payload.get("name"))
+                        if tool:
+                            ns = _text(payload.get("namespace"))
+                            action = format_last_action(f"{ns}.{tool}" if ns else tool, "tool")
+                    if action:
+                        last_action = action
+                        stamp = ts_value(ts, None) if ts else None
+                        last_action_at = iso(stamp) if stamp is not None else None
                 if ts:
                     last_at = ts
     except OSError as exc:
@@ -207,6 +303,8 @@ def parse_codex_rollout(path: Path, cutoff: float | None = None, errors=None) ->
         "started_at": started,
         "last_at": last_at,
         "last_event": last_event,
+        "last_action": last_action,
+        "last_action_at": last_action_at,
         "tokens": tokens,
         "file_mtime": mtime,
     }
@@ -325,7 +423,8 @@ def hermes_dbs(hermes_home: Path, errors=None) -> list[Path]:
     return dbs
 
 
-def load_hermes(hermes_home: Path, cutoff: float, errors=None) -> list[dict]:
+def load_hermes(hermes_home: Path, cutoff: float, errors=None, now: float | None = None) -> list[dict]:
+    now = time.time() if now is None else now
     out = []
     for db in hermes_dbs(hermes_home, errors):
         profile = "default" if db.parent == hermes_home else db.parent.name
@@ -343,8 +442,12 @@ def load_hermes(hermes_home: Path, cutoff: float, errors=None) -> list[dict]:
                 """,
                 (cutoff,),
                 ).fetchall()
+                actions = {}
+                for sid, source, title, path, la, desc, end_reason, mc, model in rows:
+                    if end_reason is None and now - ts_value(la) <= ACTIVE_WINDOW_S:
+                        actions[sid] = hermes_last_action(con, sid)
             for sid, source, title, path, la, desc, end_reason, mc, model in rows:
-                out.append({
+                session = {
                     "harness": "hermes",
                     "profile": profile,
                     "id": sid,
@@ -357,7 +460,10 @@ def load_hermes(hermes_home: Path, cutoff: float, errors=None) -> list[dict]:
                     "end_reason": end_reason,
                     "message_count": mc,
                     "model": model,
-                })
+                }
+                if sid in actions:
+                    session["last_action"], session["last_action_at"] = actions[sid]
+                out.append(session)
         except (sqlite3.Error, OSError, RuntimeError) as exc:
             _unreadable(db, exc, errors)
     return out
@@ -429,7 +535,7 @@ def projects_with_todo(docs_dir: Path, errors=None) -> list[Path]:
 
 
 def load_todo(project_dir: Path, errors=None) -> dict:
-    empty = {"file": None, "done": 0, "open": 0, "total": 0, "pct": None}
+    empty = {"file": None, "done": 0, "open": 0, "total": 0, "pct": None, "items": []}
     if not project_dir or str(project_dir) in ("", "."):
         return empty
     for todo, lookup_error in _todo_candidates(project_dir):
@@ -443,7 +549,12 @@ def load_todo(project_dir: Path, errors=None) -> dict:
             _unreadable(todo, exc, errors, 'TODO')
             empty['unreadable'] = True
             continue
-        return {**count_checkboxes(text), 'file': str(todo)}
+        counts = count_checkboxes(text)
+        items = checkbox_items(text)
+        first = CHECK_OPEN.search(text)
+        return {**counts, 'file': str(todo), 'items': items,
+                'items_truncated': counts['total'] > len(items),
+                'first_open': first.group(1).strip()[:400] if first else None}
     return empty
 
 
@@ -474,7 +585,7 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
     now = now or time.time()
     cutoff = now - days * 86400
     errors = []
-    hermes = load_hermes(HERMES_HOME, cutoff, errors)
+    hermes = load_hermes(HERMES_HOME, cutoff, errors, now=now)
     codex = load_codex(CODEX_HOME, cutoff, errors)
 
     projects: dict[str, dict] = {}
@@ -491,7 +602,7 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
             projects[key] = {
                 "name": name,
                 "path": path,
-                "todo": {"file": None, "done": 0, "open": 0, "total": 0, "pct": None},
+                "todo": {"file": None, "done": 0, "open": 0, "total": 0, "pct": None, "items": []},
                 "hermes": [],
                 "codex": [],
                 "last_at": 0.0,
@@ -501,6 +612,12 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
     for s in hermes:
         la = ts_value(s["last_at"])
         s["state"] = "running" if (s["open"] and now - la <= ACTIVE_WINDOW_S) else ("open" if s["open"] else "closed")
+        if s["state"] == "running":
+            s.setdefault("last_action", "")
+            s.setdefault("last_action_at", None)
+        else:
+            s.pop("last_action", None)
+            s.pop("last_action_at", None)
         s["last_at"] = iso(s["last_at"])
         try:
             b = bucket(s["path"])
@@ -516,6 +633,12 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
         la = ts_value(s['last_at'])
         running = s["last_event"] == "task_started" and 0 <= now - s["file_mtime"] <= ACTIVE_WINDOW_S
         s["state"] = "running" if running else ("open" if s["last_event"] == "task_started" else "done")
+        if s["state"] == "running":
+            s.setdefault("last_action", "")
+            s.setdefault("last_action_at", None)
+        else:
+            s.pop("last_action", None)
+            s.pop("last_action_at", None)
         s["last_at"] = iso(s["last_at"])
         s.pop("file_mtime", None)
         try:
@@ -533,7 +656,7 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
 
     for b in projects.values():
         b["todo"] = load_todo(Path(b["path"]), errors) if b["path"] else {
-            "file": None, "done": 0, "open": 0, "total": 0, "pct": None}
+            "file": None, "done": 0, "open": 0, "total": 0, "pct": None, "items": []}
         b["hermes"].sort(key=lambda s: -ts_value(s["last_at"]))
         b["codex"].sort(key=lambda s: -ts_value(s["last_at"]))
         b["last_at"] = iso(b["last_at"]) if b["last_at"] else None

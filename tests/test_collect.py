@@ -36,6 +36,47 @@ def test_count_checkboxes_empty():
     assert c["total"] == 0 and c["pct"] is None
 
 
+def test_checkbox_items_matches_counts_and_order():
+    text = "# TODO\n- [ ] first\n- [x] second\n  - [X] nested third\n- not a box\n"
+    items = collect.checkbox_items(text)
+    assert [i["done"] for i in items] == [False, True, True]
+    assert [i["text"] for i in items] == ["first", "second", "nested third"]
+    c = collect.count_checkboxes(text)
+    assert len(items) == c["total"] and sum(i["done"] for i in items) == c["done"]
+
+
+def test_checkbox_items_respects_limit():
+    text = "\n".join(f"- [ ] item {n}" for n in range(10))
+    assert len(collect.checkbox_items(text, limit=4)) == 4
+
+
+def test_load_todo_falls_back_to_other_checklist_names():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "docs").mkdir()
+        (root / "docs" / "product-todo.md").write_text("- [ ] a\n- [x] b\n")
+        t = collect.load_todo(root)
+        assert t["file"].endswith("docs/product-todo.md")
+        assert (t["total"], t["done"], t["open"]) == (2, 1, 1)
+
+
+def test_load_todo_prefers_fixed_name_over_fallback():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "docs").mkdir()
+        (root / "docs" / "TODO.md").write_text("- [ ] canonical\n")
+        (root / "docs" / "PROJECT_TODO.md").write_text("- [ ] other\n- [ ] other2\n")
+        t = collect.load_todo(root)
+        assert t["file"].endswith("docs/TODO.md") and t["total"] == 1
+
+
+def test_load_todo_fallback_in_repo_root():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "PROJECT_TODO.md").write_text("- [ ] root item\n")
+        assert collect.load_todo(root)["total"] == 1
+
+
 def test_git_root_walks_up():
     with tempfile.TemporaryDirectory() as d:
         root = Path(d) / "repo"
@@ -480,6 +521,81 @@ def test_running():
         assert states == {'fresh':'running','stale':'open','aborted':'done'}, states
 
 
+def test_format_last_action_single_line_and_cap():
+    a = collect.format_last_action("  line one\n\nline two\tthree  ", "assistant")
+    assert a == "assistant: line one line two three"
+    long = collect.format_last_action("x" * 300, "tool")
+    assert len(long) == collect.LAST_ACTION_MAX == 140 and long.endswith("…") and long.startswith("tool: xxx")
+    assert collect.format_last_action("   \n ", "assistant") == ""
+
+
+def test_running_hermes_last_action():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        now = collect.time.time() + 1
+        with closing(sqlite3.connect(root / 'state.db')) as db:
+            db.execute('''create table sessions(id,source,title,display_name,git_repo_root,cwd,
+                last_activity_at,started_at,last_activity_description,end_reason,message_count,model)''')
+            db.execute('create table messages(id integer primary key, session_id, role, content, timestamp)')
+            db.executemany('insert into sessions(id, started_at, last_activity_at, end_reason) values (?,?,?,?)',
+                           [('run', now - 30, now, None), ('empty', now - 30, now, None),
+                            ('closed', now - 30, now, 'agent_close')])
+            db.executemany('insert into messages(session_id, role, content, timestamp) values (?,?,?,?)', [
+                ('run', 'user', 'old question', now - 20),
+                ('run', 'assistant', 'working on\n the fix ', now - 5),
+                ('run', 'assistant', '   ', now - 1),
+                ('closed', 'assistant', 'finished', now - 5),
+            ])
+            db.commit()
+        with patch.multiple(collect, HERMES_HOME=root, CODEX_HOME=root / 'c', DOCS_DIR=root / 'docs'):
+            status = collect.build_status(now=now)
+        rows = {s['id']: s for p in status['projects'] for s in p['hermes']}
+        run, empty, closed = rows['run'], rows['empty'], rows['closed']
+        assert run['state'] == 'running'
+        assert run['last_action'] == 'assistant: working on the fix'
+        assert run['last_action_at'] == collect.iso(now - 5)
+        assert empty['state'] == 'running' and empty['last_action'] == '' and empty['last_action_at'] is None
+        for s in (closed,):
+            assert 'last_action' not in s and 'last_action_at' not in s
+        for p in status['projects']:
+            for h in p['hermes'] + p['codex']:
+                assert (h['state'] == 'running') == ('last_action' in h and 'last_action_at' in h)
+
+
+def test_running_codex_last_action():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        sessions = root / 'sessions'
+        sessions.mkdir()
+        now = collect.time.time() + 1
+        stamp = collect.iso(now)
+        meta = {'timestamp': stamp, 'type': 'session_meta', 'payload': {'id': 'crun'}}
+        started = {'timestamp': stamp, 'type': 'event_msg', 'payload': {'type': 'task_started'}}
+        assistant = {'timestamp': stamp, 'type': 'response_item',
+                     'payload': {'type': 'message', 'role': 'assistant',
+                                 'content': [{'type': 'output_text', 'text': 'checking\nthe diff'}]}}
+        tool = {'timestamp': stamp, 'type': 'response_item',
+                'payload': {'type': 'function_call', 'namespace': 'clock', 'name': 'sleep', 'arguments': '{}'}}
+        complete = {'timestamp': stamp, 'type': 'event_msg', 'payload': {'type': 'task_complete'}}
+        fixtures = {
+            'crun': [meta, started, assistant, tool],
+            'cmsg': [{**meta, 'payload': {'id': 'cmsg'}}, started, assistant],
+            'cempty': [{**meta, 'payload': {'id': 'cempty'}}, started],
+            'cdone': [{**meta, 'payload': {'id': 'cdone'}}, started, tool, complete],
+        }
+        for name, rows in fixtures.items():
+            (sessions / (name + '.jsonl')).write_text('\n'.join(map(json.dumps, rows)))
+        with patch.multiple(collect, HERMES_HOME=root / 'h', CODEX_HOME=root, DOCS_DIR=root / 'docs'):
+            status = collect.build_status(now=now)
+        rows = {s['id']: s for p in status['projects'] for s in p['codex']}
+        assert rows['crun']['state'] == 'running'
+        assert rows['crun']['last_action'] == 'tool: clock.sleep'
+        assert rows['crun']['last_action_at'] == stamp
+        assert rows['cmsg']['last_action'] == 'checking the diff'
+        assert rows['cempty']['state'] == 'running' and rows['cempty']['last_action'] == '' and rows['cempty']['last_action_at'] is None
+        assert 'last_action' not in rows['cdone'] and 'last_action_at' not in rows['cdone']
+
+
 def test_exact_total():
     with tempfile.TemporaryDirectory() as d:
         with closing(sqlite3.connect(Path(d)/'state.db')) as db:
@@ -741,6 +857,54 @@ def test_invalid_inputs():
             assert result.returncode and 'Refusing' in result.stderr and 'Traceback' not in result.stderr, result.stderr
             assert ('missing' if case == 'missing' else 'template.html') in result.stderr
             assert not any((root/name).exists() for name in ('status.json', 'dashboard.html'))
+
+
+def test_preview_confined():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        design = root / 'design'
+        design.mkdir()
+        script = shutil.copy(Path(collect.__file__).parent / 'design/render.py', design)
+        (root / 'status.json').write_text('{}')
+        (design / 'template-v3.html').write_text('__STATUS_JSON__')
+        target = root / 'sentinel'
+        target.write_text('safe')
+        (design / 'link').symlink_to(target)
+        (design / 'outside').symlink_to(root)
+        (design / 'inside').symlink_to('preview.html')
+        cmd = [sys.executable, script, 'template-v3.html']
+        for out in (target, '../sentinel', 'link', 'outside/sentinel', 'inside', design / 'absolute'):
+            assert subprocess.run(cmd + [out], capture_output=True).returncode
+            assert target.read_text() == 'safe'
+        subprocess.check_output(cmd + ['preview.html'])
+        assert (design / 'preview.html').read_text() == '{}'
+
+
+def test_todo_past_cap():
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / 'TODO.md').write_text('- [x] done\n' * 500 + '- [ ] next\n')
+        td = collect.load_todo(Path(d))
+        assert (td['total'], td['open'], len(td['items'])) == (501, 1, 500)
+        assert td['items_truncated'] is True and td['first_open'] == 'next'
+
+
+def test_todo_case_tie():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        lower, upper = root / 'todo-plan.md', root / 'Todo-plan.md'
+        lower.touch()
+        upper.touch()
+        # Force reverse enumeration even on case-insensitive volumes.
+        with patch.object(Path, 'iterdir', lambda p: iter([lower, upper] if p == root else [])):
+            assert collect.find_todo(root).name == upper.name
+
+
+def test_hermes_blank_latest():
+    with closing(sqlite3.connect(':memory:')) as db:
+        db.execute('create table messages(id, session_id, role, content, timestamp)')
+        db.executemany("insert into messages values (?, 1, 'user', ?, ?)",
+                       [(1, 'real', 100), (2, '\t\n', 200)])
+        assert collect.hermes_last_action(db, 1) == ('user: real', collect.iso(100))
 
 
 def test_template():
