@@ -44,11 +44,24 @@
     padding:7px 8px;font:inherit;font-size:12.5px;outline:none}
   .count{margin-left:auto;color:var(--faint);font-size:12px}
 
-  /* tiles */
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:10px}
+  /* console shell: cart rail left, detail stage right */
+  .shell{display:grid;grid-template-columns:minmax(238px,300px) minmax(0,1fr);gap:14px;align-items:start}
+  .rail{display:flex;flex-direction:column;gap:10px;position:sticky;top:14px;max-height:calc(100vh - 28px)}
+  .shelf{display:flex;flex-direction:column;gap:6px;flex:1 1 auto;min-height:64px;overflow:auto;
+    padding-right:2px;scrollbar-width:thin;scrollbar-color:#2a3345 transparent}
+  .console{flex:none}
+  .stage{min-width:0}
+  @media (max-width:760px){
+    .shell{grid-template-columns:minmax(0,1fr)}
+    .rail{position:static}
+    .shelf{max-height:45vh}
+  }
+  .stage .empty,.console .slot{color:var(--faint);font-size:12px}
+
+  /* carts */
   .tile{position:relative;display:flex;flex-direction:column;justify-content:space-between;
-    aspect-ratio:1/1;background:var(--card);border:1px solid var(--line);border-radius:12px;
-    padding:11px 12px 10px;cursor:pointer;text-align:left;color:inherit;font:inherit;min-width:0;
+    background:var(--card);border:1px solid var(--line);border-radius:10px;
+    padding:8px 10px 7px;cursor:pointer;text-align:left;color:inherit;font:inherit;min-width:0;
     transition:background .12s ease,border-color .12s ease,transform .08s ease}
   .tile:hover{background:var(--card-h);border-color:#2c3648}
   .tile:active{transform:scale(.985)}
@@ -64,13 +77,12 @@
   .tile .x{display:none;color:var(--faint);font-size:15px;line-height:1;padding:0 2px}
   .tile.open .x{display:block}
   .tile.open .dot{display:none}
-  .tile .name{font-size:13px;font-weight:600;letter-spacing:-.01em;line-height:1.25;
-    overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;
-    margin-top:6px}
-  .tile .sub{font-size:11px;color:var(--faint);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .tile .sub.todo{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+  .tile .name{font-size:12.5px;font-weight:600;letter-spacing:-.01em;line-height:1.25;
+    overflow:hidden;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+  .tile .sub{font-size:10.5px;color:var(--faint);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tile .sub.todo{white-space:normal;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;
     overflow-wrap:anywhere;line-height:1.35}
-  .tile .foot{margin-top:8px}
+  .tile .foot{margin-top:5px}
   .tile .pctrow{display:flex;justify-content:space-between;align-items:baseline;font-size:11px;color:var(--muted);
     font-variant-numeric:tabular-nums;margin-bottom:5px}
   .tile .pctrow b{color:var(--text);font-weight:600;font-size:12.5px}
@@ -78,8 +90,23 @@
   .tile .bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--bar),var(--bar2))}
   .tile .bar.none{background:#1a202b}
 
+  /* console unit (bottom-left): slot + two controller ports */
+  .console{background:#0c0f15;border:1px solid #2a3345;border-radius:14px;padding:9px;display:flex;flex-direction:column;gap:8px}
+  .console .slot{display:flex;align-items:center;gap:8px;min-height:46px;border:1px dashed #2a3345;
+    border-radius:9px;padding:6px 8px}
+  .console .slot.have{border-style:solid;color:var(--text);background:var(--card)}
+  .console .slot .ico{width:24px;height:24px;border-radius:5px;object-fit:contain;flex:none;background:#0e131c}
+  .console .ctrls{display:flex;gap:8px}
+  .console .ctrl{flex:1;display:flex;flex-direction:column;align-items:center;gap:1px;text-decoration:none;
+    color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:9px;
+    padding:6px 6px;font-size:12px;font-weight:600}
+  .console .ctrl small{color:var(--faint);font-size:10px;font-weight:500}
+  .console .ctrl.c1:hover{border-color:var(--hermes)}
+  .console .ctrl.c2:hover{border-color:var(--codex)}
+  .console .nofolder{color:var(--faint);font-size:11px;padding:0 2px}
+
   /* expanded detail */
-  .detail{grid-column:1/-1;background:var(--card);border:1px solid #2a3345;border-radius:13px;
+  .detail{background:var(--card);border:1px solid #2a3345;border-radius:13px;
     padding:15px 16px 10px;min-width:0}
   .detail.run{border-color:rgba(74,222,128,.35)}
   .chead{display:flex;align-items:flex-start;gap:12px}
@@ -187,12 +214,18 @@
     <span class="count" id="count"></span>
   </div>
 
-  <div class="grid" id="grid"></div>
+  <div class="shell">
+    <aside class="rail">
+      <div class="shelf" id="grid"></div>
+      <div class="console" id="console"></div>
+    </aside>
+    <main class="stage" id="stage"></main>
+  </div>
 
   <footer>
     <span><b>dot</b> green = worked on in the last 15 min (estimated)</span>
     <span><b>%</b> counts `- [ ]` vs `- [x]` in each project's docs/TODO.md</span>
-    <span><b>click a tile</b> to expand sessions</span>
+    <span><b>click a cart</b> to load it into the console</span>
   </footer>
 </div>
 
@@ -530,6 +563,7 @@ const sortSel = document.getElementById('sort');
 const listFilter = document.getElementById('listFilter');
 let expanded = null;
 let openSid = null;
+let skipFoldTransfer = false;
 
 function buildGrid({projects, scratchProjects: allScratch}){
   const term = (q.value || '').trim().toLowerCase();
@@ -547,10 +581,7 @@ function buildGrid({projects, scratchProjects: allScratch}){
     return pa - pb;
   });
   let html = '';
-  for (const p of list){
-    html += tileHtml(p);
-    if (expanded === keyOf(p)) html += `<div class="detail ${p.running ? 'run' : ''}" role="region" aria-label="${esc(displayName(p))} details">${detailHtml(p)}</div>`;
-  }
+  for (const p of list) html += tileHtml(p);
   const scratchProjects = allScratch.filter(passList);
   const scratchSearchHit = !term || 'scratch'.includes(term) ||
     scratchProjects.some(p => (p.name || '').toLowerCase().includes(term) || (p.path || '').toLowerCase().includes(term));
@@ -558,22 +589,105 @@ function buildGrid({projects, scratchProjects: allScratch}){
   if (showScratch){
     const scratchTile = {running: scratchProjects.filter(p => p.running > 0).length};
     html += scratchTileHtml(scratchProjects, scratchTile);
-    if (expanded === SCRATCH_KEY) html += `<div class="detail ${scratchTile.running ? 'run' : ''}" role="region" aria-label="Scratch details">${scratchDetailHtml(scratchProjects, scratchTile)}</div>`;
   }
   const totalTiles = projects.length + (allScratch.length ? 1 : 0);
   const shown = list.length + (showScratch ? 1 : 0);
   return {html, count:shown + ' of ' + totalTiles + ' projects'};
 }
 
-function publishGrid({html, count}, folds = new Set()){
+const stage = document.getElementById('stage');
+const consoleEl = document.getElementById('console');
+
+function selectedProject(){
+  if (!model || expanded === null || expanded === SCRATCH_KEY) return null;
+  return model.allProjects.find(x => keyOf(x) === expanded) || null;
+}
+
+function passListFilter(){
+  const lf = listFilter.value;
+  return p => lf === 'all' || (lf === 'has' ? hasTodoList(p) : !hasTodoList(p));
+}
+
+function termLower(){ return (q.value || '').trim().toLowerCase(); }
+
+// A cart is shown in the rail only when it passes the list filter and the search term.
+function cartVisible(p){ return passListFilter()(p) && matchesTerm(p, termLower()); }
+
+// Scratch projects that would show under the current filter + search (empty = Scratch cart hidden).
+function scratchVisibleList(){
+  const sp = model.scratchProjects.filter(passListFilter());
+  const term = termLower();
+  const hit = !term || 'scratch'.includes(term) || sp.some(p => matchesTerm(p, term));
+  return hit ? sp : [];
+}
+
+function detailView(){
+  if (expanded === null) return `<div class="empty">Pick a cart on the left to load it into the console.</div>`;
+  if (expanded === SCRATCH_KEY){
+    const sp = scratchVisibleList();
+    if (!sp.length) return `<div class="empty">No Scratch projects match the current filter.</div>`;
+    const st = {running: sp.filter(p => p.running > 0).length};
+    return `<div class="detail ${st.running ? 'run' : ''}" role="region" aria-label="Scratch details">${scratchDetailHtml(sp, st)}</div>`;
+  }
+  const p = selectedProject();
+  if (!p) return `<div class="empty">That project is not in this snapshot.</div>`;
+  if (!cartVisible(p)) return `<div class="empty">This cart is hidden by the current filter.</div>`;
+  return `<div class="detail ${p.running ? 'run' : ''}" role="region" aria-label="${esc(displayName(p))} details">${detailHtml(p)}</div>`;
+}
+
+function consoleView(){
+  if (expanded === SCRATCH_KEY){
+    if (!scratchVisibleList().length) return `<div class="slot">insert a cart…</div>`;
+    return `<div class="slot have"><span>Scratch</span></div><div class="nofolder">Scratch is an aggregate — no single folder to launch.</div>`;
+  }
+  const p = selectedProject();
+  if (!p || !cartVisible(p)) return `<div class="slot">insert a cart…</div>`;
+  const path = p.path || '';
+  const slot = `<div class="slot have" title="${esc(path)}">${p.icon ? `<img class="ico" src="${esc(p.icon)}" alt="">` : ''}<span>${esc(displayName(p))}</span></div>`;
+  if (!path) return `${slot}<div class="nofolder">No project folder for this cart — nothing to launch.</div>`;
+  const link = c => `hermesdash://open?c=${c}&p=${encodeURIComponent(path)}`;
+  return `${slot}
+    <div class="ctrls">
+      <a class="ctrl c1" href="${esc(link('hermes'))}">Controller 1<small>Hermes</small></a>
+      <a class="ctrl c2" href="${esc(link('codex'))}">Controller 2<small>Codex</small></a>
+    </div>`;
+}
+
+function publishDetail(){
+  stage.innerHTML = detailView();
+  consoleEl.innerHTML = consoleView();
+}
+
+function publishGrid({html, count}){
   grid.innerHTML = html;
   document.getElementById('count').textContent = count;
-  for (const d of grid.querySelectorAll('.detail details')){
+}
+
+function restoreFolds(folds){
+  for (const d of stage.querySelectorAll('details')){
     d.open = folds.has(d.dataset.fold) || !!d.querySelector('.srow[aria-expanded="true"]');
   }
 }
 
-function render(){ if (model) publishGrid(buildGrid(model)); }
+function captureFolds(){
+  return new Set(Array.from(stage.querySelectorAll('details[open]'), d => d.dataset.fold));
+}
+
+function render(){
+  if (!model) return;
+  const folds = skipFoldTransfer ? new Set() : captureFolds();
+  skipFoldTransfer = false;
+  publishGrid(buildGrid(model));
+  publishDetail();
+  restoreFolds(folds);
+}
+
+function revealSelection(){
+  if (expanded === null) return;
+  const narrow = window.matchMedia && window.matchMedia('(max-width:760px)').matches;
+  const target = narrow ? stage : consoleEl;
+  if (target && target.scrollIntoView) target.scrollIntoView({block: narrow ? 'start' : 'nearest'});
+}
 
 function setRowOpen(btn, open){
   btn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -581,11 +695,11 @@ function setRowOpen(btn, open){
   const d = did ? document.getElementById(did) : null;
   if (d) d.hidden = !open;
 }
-grid.addEventListener('click', ev => {
+stage.addEventListener('click', ev => {
   const srow = ev.target.closest('.srow');
   if (!srow) return;
   const wasOpen = srow.getAttribute('aria-expanded') === 'true';
-  grid.querySelectorAll('.srow[aria-expanded="true"]').forEach(b => setRowOpen(b, false));
+  stage.querySelectorAll('.srow[aria-expanded="true"]').forEach(b => setRowOpen(b, false));
   if (wasOpen){ openSid = null; return; }
   setRowOpen(srow, true);
   openSid = srow.dataset.sid;
@@ -597,11 +711,9 @@ grid.addEventListener('click', ev => {
   const key = tile.dataset.key;
   openSid = null;
   expanded = (expanded === key) ? null : key;
+  skipFoldTransfer = true;  // a newly selected cart starts with its own disclosure state
   render();
-  if (expanded !== null){
-    const d = grid.querySelector('.detail');
-    if (d) d.scrollIntoView({block:'nearest'});
-  }
+  revealSelection();
 });
 
 q.addEventListener('input', render);
@@ -621,8 +733,8 @@ function applyStatus(status){
   if (lastGen !== undefined && generation < lastGen) return;
   if (generation === lastGen && JSON.stringify(status) === JSON.stringify(S)) return;
   const y = window.scrollY;
-  const folds = new Set(Array.from(grid.querySelectorAll('.detail details[open]'), d => d.dataset.fold));
-  const top = grid.querySelector('.detail .todo-list')?.scrollTop;
+  const folds = new Set(Array.from(stage.querySelectorAll('details[open]'), d => d.dataset.fold));
+  const top = stage.querySelector('.todo-list')?.scrollTop;
   const next = buildProjects(status);
   const running = status.totals?.running ?? next.allProjects.reduce((n,p) => n + p.running, 0);
   const header = buildHeader(status, {...status.totals, running});
@@ -635,9 +747,11 @@ function applyStatus(status){
   errors.hidden = !header.errors;
   errors.innerHTML = header.errors;
   document.getElementById('runline').innerHTML = runline;
-  publishGrid(view, folds);
+  publishGrid(view);
   S = status; T = S.totals || {}; model = next;
-  const list = grid.querySelector('.detail .todo-list');
+  publishDetail();
+  restoreFolds(folds);
+  const list = stage.querySelector('.todo-list');
   if (list && top != null) list.scrollTop = top;
   if (lastGen !== undefined) window.scrollTo(0, y);
   lastGen = generation;

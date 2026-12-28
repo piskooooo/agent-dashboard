@@ -90,6 +90,21 @@ followed, so an icon must be a real file inside the project.
 The icon is embedded in `status.json` as a data URI (no extra file requests).
 Projects without one keep the text-only tile.
 
+## Console layout
+
+The left rail is a shelf of project carts (icon, name, activity dot, TODO %).
+Clicking a cart loads it into the console unit pinned at the bottom-left: the
+cart sits in the slot and two controller buttons start a chat for that folder —
+Controller 1 opens Hermes Desktop (`hermes desktop --cwd <project>`), Controller
+2 opens Codex. The main stage shows the selected project's sessions and TODO.
+
+The launcher links use a custom URL scheme, `hermesdash://open?c=hermes|codex&p=<path>`.
+On the CachyOS desktop this is handled by `~/.local/bin/hermesdash-handler`
+(registered via `~/.local/share/applications/hermesdash-handler.desktop` and
+`xdg-mime default`). It only accepts under `/Users/pisko/` and `/Volumes/Projects/`,
+runs `hermes desktop --skip-build --cwd <path>` for Hermes and `kitty ssh -t
+m6-mac-mini 'cd <path> && codex'` for Codex.
+
 ## Progress bar
 
 Add `docs/TODO.md` to any repo under `~/Documents`:
