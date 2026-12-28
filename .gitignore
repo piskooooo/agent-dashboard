@@ -2,4 +2,5 @@ status.json
 dashboard.html
 __pycache__/
 .pytest_cache/
-design/preview-*.html
+out/
+cache/

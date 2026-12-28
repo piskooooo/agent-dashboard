@@ -28,10 +28,16 @@ from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+def _env_path(name: str, default: Path) -> Path:
+    raw = os.environ.get(name)
+    return Path(raw).expanduser() if raw else default
+
+
 HOME = Path.home()
-HERMES_HOME = HOME / ".hermes"
-CODEX_HOME = HOME / ".codex"
-DOCS_DIR = HOME / "Documents"
+HERMES_HOME = _env_path("AGENT_DASHBOARD_HERMES_HOME", HOME / ".hermes")
+CODEX_HOME = _env_path("AGENT_DASHBOARD_CODEX_HOME", HOME / ".codex")
+DOCS_DIR = _env_path("AGENT_DASHBOARD_DOCS_DIR", HOME / "Documents")
+CACHE_DIR = _env_path("AGENT_DASHBOARD_CACHE_DIR", HOME / "Library/Caches/agent-dashboard")
 
 CHECK_OPEN = re.compile(r"^[ \t]*[-*+][ \t]+\[[ ]\][ \t]+(.+)$", re.M)
 CHECK_DONE = re.compile(r"^[ \t]*[-*+][ \t]+\[[xX]\][ \t]+(.+)$", re.M)
@@ -99,9 +105,11 @@ def project_for_path(path: str) -> Path | None:
         return root
     # non-repo working dirs: collapse Codex scratch folders under ~/Documents/Codex
     try:
-        rel = p.resolve().relative_to(DOCS_DIR / "Codex")
-        return DOCS_DIR / "Codex" / rel.parts[0] if rel.parts else DOCS_DIR / "Codex"
-    except (ValueError, OSError):
+        # Resolve the base so a relative or symlinked DOCS_DIR still matches.
+        docs_codex = (DOCS_DIR / "Codex").resolve()
+        rel = p.resolve().relative_to(docs_codex)
+        return docs_codex / rel.parts[0] if rel.parts else docs_codex
+    except (ValueError, OSError, RuntimeError):
         pass
     try:
         if p.resolve() == HOME.resolve():
@@ -336,7 +344,11 @@ def _signature(files):
 
 
 def _scratch_root():
-    root = HOME / 'Library/Caches/agent-dashboard/scratch'
+    cache = _env_path("AGENT_DASHBOARD_CACHE_DIR", HOME / "Library/Caches/agent-dashboard")
+    if not cache.is_absolute():
+        raise OSError(f"AGENT_DASHBOARD_CACHE_DIR must be an absolute path: {cache}")
+    # Resolve first so a ".../x/../cache" spelling cannot create skipped dirs.
+    root = cache.resolve() / "scratch"
     for parent in (*reversed(root.parents), root):
         try:
             parent.lstat()

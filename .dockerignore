@@ -1,0 +1,10 @@
+.git
+.gitignore
+__pycache__
+out
+cache
+status.json
+dashboard.html
+tests
+docs
+*.md

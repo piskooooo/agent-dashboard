@@ -27,6 +27,40 @@ open http://127.0.0.1:8787/dashboard.html
 
 `python3 collect.py` once takes ~3.5s over a 7-day window. `--days 14` widens it.
 
+## Docker
+
+The container reads the same paths read-only — mounted at their host paths so
+session paths recorded in the DBs resolve to the same project dirs — writes
+`status.json` + `dashboard.html` into `./out`, and serves them on :8787.
+
+```
+docker compose up -d --build
+open http://127.0.0.1:8787/dashboard.html
+```
+
+The page is published to loopback only by default (it shows private session
+titles and paths, with no auth). For LAN access, set `DASHBOARD_BIND=0.0.0.0`
+(or a specific interface IP) for that `compose up`. `DASHBOARD_PORT` changes
+the published port.
+
+Overrides (compose reads them from the environment or a `.env` file):
+
+- `AGENT_DASHBOARD_HERMES_HOME`, `AGENT_DASHBOARD_CODEX_HOME`,
+  `AGENT_DASHBOARD_DOCS_DIR` — data roots; each has a matching read-only volume
+  mount at the same path (defaults: `$HOME/.hermes`, `$HOME/.codex`,
+  `$HOME/Documents`). `AGENT_DASHBOARD_CACHE_DIR` is the collector's scratch
+  dir (container: `/cache`).
+- `DAYS` (window, default 7), `INTERVAL` (seconds between collector runs,
+  default 15).
+
+The container stops if the collector cannot complete its first run and keeps
+serving only while the background watcher is alive.
+
+Known limitation: during shutdown (`docker stop`) the HTTP listener can stay
+reachable for up to ~0.1 s while the process exits; it serves the same last
+snapshot, nothing is written, and the exit code is 0. The page has no
+authentication and is loopback-only by default.
+
 ## Progress bar
 
 Add `docs/TODO.md` to any repo under `~/Documents`:

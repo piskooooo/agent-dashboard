@@ -103,6 +103,53 @@ def test_project_for_path_home_and_empty_are_no_project():
     assert collect.project_for_path("/private/var/folders/xx/T/worktree") is None
 
 
+def test_project_for_path_codex_scratch_with_symlinked_docs_dir():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        real = root / 'real' / 'Codex' / '2026-12-26'
+        real.mkdir(parents=True)
+        link = root / 'Documents'
+        link.symlink_to(root / 'real')
+        with patch.object(collect, 'DOCS_DIR', link):
+            assert collect.project_for_path(str(real / 'slug')) == real.resolve()
+
+
+def test_project_for_path_codex_scratch_with_relative_docs_dir():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        real = root / 'Documents' / 'Codex' / '2026-12-26'
+        real.mkdir(parents=True)
+        cwd = os.getcwd()
+        os.chdir(root)
+        try:
+            with patch.object(collect, 'DOCS_DIR', Path('Documents')):
+                assert collect.project_for_path(str(real / 'slug')) == real.resolve()
+        finally:
+            os.chdir(cwd)
+
+
+def test_project_for_path_ignores_looping_codex_symlink():
+    with tempfile.TemporaryDirectory(dir=os.path.expanduser('~/Library/Caches')) as d:
+        root = Path(d)
+        docs = root / 'Documents'
+        proj = docs / 'myrepo'
+        proj.mkdir(parents=True)
+        (docs / 'Codex').symlink_to(docs / 'Codex')  # self-referential loop
+        with patch.object(collect, 'DOCS_DIR', docs):
+            assert collect.project_for_path(str(proj)) == proj
+
+
+def test_scratch_root_rejects_relative_cache_dir():
+    with patch.dict(os.environ, {'AGENT_DASHBOARD_CACHE_DIR': 'rel/cache'}), \
+            patch.multiple(collect, HERMES_HOME=Path('/nonexistent-h'), CODEX_HOME=Path('/nonexistent-c')):
+        try:
+            collect._scratch_root()
+        except OSError as exc:
+            assert 'absolute' in str(exc)
+        else:
+            raise AssertionError('expected OSError')
+
+
 def test_parse_codex_rollout_basic():
     lines = [
         {"timestamp": "2026-12-28T04:04:42Z", "type": "session_meta",
@@ -963,6 +1010,292 @@ def test_template():
     out = json.loads(subprocess.check_output(['node', '-e', js, json.dumps(data)]))
     err = out['nodes']['errors']['innerHTML']
     assert 'Incomplete snapshot — 2' in err and '&lt;bad&gt;' in err and 'a&amp;b' in err
+
+
+def test_paths_from_env_overrides():
+    with tempfile.TemporaryDirectory() as d:
+        env = dict(os.environ)
+        env.update({'AGENT_DASHBOARD_HERMES_HOME': d + '/h', 'AGENT_DASHBOARD_CODEX_HOME': d + '/c',
+                    'AGENT_DASHBOARD_DOCS_DIR': d + '/docs', 'AGENT_DASHBOARD_CACHE_DIR': d + '/cache'})
+        out = subprocess.check_output(
+            [sys.executable, '-c',
+             'import collect; print(collect.HERMES_HOME, collect.CODEX_HOME, collect.DOCS_DIR, collect.CACHE_DIR)'],
+            cwd=Path(collect.__file__).parent, env=env, text=True)
+        assert out.split() == [d + '/h', d + '/c', d + '/docs', d + '/cache']
+
+
+def test_paths_default_when_env_unset():
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith('AGENT_DASHBOARD_')}
+    env['HOME'] = '/tmp/fake-home'
+    out = subprocess.check_output(
+        [sys.executable, '-c',
+         'import collect; print(collect.HERMES_HOME, collect.CODEX_HOME, collect.DOCS_DIR, collect.CACHE_DIR)'],
+        cwd=Path(collect.__file__).parent, env=env, text=True)
+    assert out.split() == ['/tmp/fake-home/.hermes', '/tmp/fake-home/.codex',
+                           '/tmp/fake-home/Documents', '/tmp/fake-home/Library/Caches/agent-dashboard']
+
+
+def test_scratch_root_env_override():
+    with tempfile.TemporaryDirectory() as d:
+        cache = Path(d) / 'cache'
+        with patch.dict(os.environ, {'AGENT_DASHBOARD_CACHE_DIR': str(cache)}), \
+                patch.multiple(collect, HERMES_HOME=Path(d) / 'h', CODEX_HOME=Path(d) / 'c'):
+            root = collect._scratch_root()
+            assert root.samefile(cache / 'scratch')
+            assert root.stat().st_mode & 0o777 == 0o700
+
+
+def test_scratch_root_resolves_dotdot_cache_without_creating_skipped_dirs():
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        weird = str(base / 'skipped' / '..' / 'cache')
+        with patch.dict(os.environ, {'AGENT_DASHBOARD_CACHE_DIR': weird}), \
+                patch.multiple(collect, HERMES_HOME=Path('/nonexistent-h'), CODEX_HOME=Path('/nonexistent-c')):
+            root = collect._scratch_root()
+            assert root.samefile(base / 'cache' / 'scratch')
+            assert not (base / 'skipped').exists()
+
+
+def test_entrypoint_blocks_signal_races_around_child_launch():
+    import importlib.util
+    import signal
+
+    spec = importlib.util.spec_from_file_location('entrypoint_mod', Path(collect.__file__).with_name('entrypoint.py'))
+    ep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ep)
+    old_term = signal.getsignal(signal.SIGTERM)
+    old_int = signal.getsignal(signal.SIGINT)
+
+    def run(mode):
+        spawned = []
+
+        class RaceProc:
+            def __init__(self, cmd, *a, **kw):
+                self.cmd = cmd
+                self._rc = None
+                spawned.append(self)
+                joined = ' '.join(map(str, cmd))
+                is_collect = 'collect.py' in joined and '--watch' not in joined
+                is_server = 'http.server' in joined and 'collect.py' not in joined
+                if mode == 'server' and is_collect:
+                    self._rc = 0  # first collection succeeds immediately
+                if (mode == 'first' and is_collect) or (mode == 'server' and is_server):
+                    os.kill(os.getpid(), signal.SIGTERM)  # TERM lands inside Popen
+
+            def poll(self):
+                return self._rc
+
+            @property
+            def returncode(self):
+                return self._rc
+
+            def terminate(self):
+                self._rc = -15
+
+            def wait(self, timeout=None):
+                if self._rc is None:
+                    raise subprocess.TimeoutExpired(self.cmd, timeout)
+                return self._rc
+
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                base = Path(d)
+                env = {'OUT_DIR': str(base / 'out'), 'AGENT_DASHBOARD_CACHE_DIR': str(base / 'cache'),
+                       'PORT': '1111', 'DAYS': '7', 'INTERVAL': '1'}
+                with patch.dict(os.environ, env), patch.object(ep.subprocess, 'Popen', RaceProc):
+                    rc = ep.main()
+            return rc, [p.cmd for p in spawned], [p._rc for p in spawned]
+        finally:
+            signal.signal(signal.SIGTERM, old_term)
+            signal.signal(signal.SIGINT, old_int)
+
+    rc1, cmds1, _ = run('first')
+    assert rc1 == 0 and len(cmds1) == 1 and 'http.server' not in ' '.join(map(str, cmds1[0]))
+    rc2, cmds2, rcs2 = run('server')
+    assert rc2 == 0 and len(cmds2) == 2 and 'http.server' in ' '.join(map(str, cmds2[1])) and rcs2[1] == -15
+
+
+def test_entrypoint_shutdown_is_bounded_when_first_collector_hangs():
+    import importlib.util
+    import signal
+
+    spec = importlib.util.spec_from_file_location('entrypoint_mod', Path(collect.__file__).with_name('entrypoint.py'))
+    ep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ep)
+    procs = []
+
+    class HungProc:
+        def __init__(self, cmd, *a, **kw):
+            self.cmd = cmd
+            self._rc = None
+            self.signalled = False
+            self.killed = False
+            procs.append(self)
+
+        @property
+        def returncode(self):
+            return self._rc
+
+        def poll(self):
+            return self._rc
+
+        def terminate(self):
+            self.signalled = True  # unresponsive: stays alive after TERM
+
+        def kill(self):
+            self.killed = True
+            self._rc = -9
+
+        def wait(self, timeout=None):
+            if self._rc is not None:
+                return self._rc
+            if not self.signalled:
+                os.kill(os.getpid(), signal.SIGTERM)
+            raise subprocess.TimeoutExpired(self.cmd, timeout)
+
+    old_term = signal.getsignal(signal.SIGTERM)
+    old_int = signal.getsignal(signal.SIGINT)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            env = {'OUT_DIR': str(base / 'out'), 'AGENT_DASHBOARD_CACHE_DIR': str(base / 'cache'),
+                   'PORT': '1111', 'DAYS': '7', 'INTERVAL': '1'}
+            with patch.dict(os.environ, env), patch.object(ep.subprocess, 'Popen', HungProc):
+                rc = ep.main()
+        assert rc == 0
+        assert len(procs) == 1 and procs[0].signalled and procs[0].killed
+    finally:
+        signal.signal(signal.SIGTERM, old_term)
+        signal.signal(signal.SIGINT, old_int)
+
+
+def test_server_bootstrap_needs_go_byte_and_dies_on_term_in_grace():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location('entrypoint_mod', Path(collect.__file__).with_name('entrypoint.py'))
+    ep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ep)
+
+    r = subprocess.run([sys.executable, '-c', ep.SERVER_BOOTSTRAP, '0', '.'],
+                       input='', capture_output=True, text=True, timeout=5)
+    assert r.returncode == 1  # no go byte -> never starts serving
+
+    p = subprocess.Popen([sys.executable, '-c', ep.SERVER_BOOTSTRAP, '0', '.'],
+                         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    p.stdin.write(b'1')
+    p.stdin.flush()
+    p.terminate()  # TERM during the grace pause
+    rc = p.wait(timeout=5)
+    assert rc != 0
+
+
+def test_entrypoint_unexpected_epipe_is_failure():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location('entrypoint_mod', Path(collect.__file__).with_name('entrypoint.py'))
+    ep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ep)
+
+    class Proc:
+        def __init__(self, cmd, *a, **kw):
+            joined = ' '.join(map(str, cmd))
+            self._rc = 0 if ('collect.py' in joined and '--watch' not in joined) else None
+            if kw.get('stdin') is not None:
+                os.close(os.dup(kw['stdin']))  # child dies before reading the go byte
+
+        @property
+        def returncode(self):
+            return self._rc
+
+        def poll(self):
+            return self._rc
+
+        def terminate(self):
+            self._rc = -15
+
+        def kill(self):
+            self._rc = -9
+
+        def wait(self, timeout=None):
+            return self._rc
+
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        env = {'OUT_DIR': str(base / 'out'), 'AGENT_DASHBOARD_CACHE_DIR': str(base / 'cache'),
+               'PORT': '1111', 'DAYS': '7', 'INTERVAL': '1'}
+        with patch.dict(os.environ, env), patch.object(ep.subprocess, 'Popen', Proc):
+            rc = ep.main()
+    assert rc == 1
+
+
+def test_entrypoint_child_process_gets_unblocked_signals():
+    import importlib.util
+    import signal
+
+    spec = importlib.util.spec_from_file_location('entrypoint_mod', Path(collect.__file__).with_name('entrypoint.py'))
+    ep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ep)
+    probe = ('import signal; '
+             'print(bool(signal.pthread_sigmask(signal.SIG_BLOCK, set()) & {signal.SIGTERM, signal.SIGINT}))')
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
+    try:
+        out = subprocess.check_output([sys.executable, '-c', probe],
+                                      preexec_fn=ep._reset_child_signals, text=True)
+    finally:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM, signal.SIGINT})
+    assert out.strip() == 'False'
+
+
+def test_entrypoint_handles_term_during_first_collection_and_normalizes_cache():
+    import importlib.util
+    import signal
+
+    spec = importlib.util.spec_from_file_location('entrypoint_mod', Path(collect.__file__).with_name('entrypoint.py'))
+    ep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ep)
+    spawned = []
+
+    class FakeProc:
+        def __init__(self, cmd, *a, **kw):
+            self.cmd = cmd
+            self.env = kw.get('env') or {}
+            self._rc = None
+            self.handler_installed = signal.getsignal(signal.SIGTERM) not in (signal.SIG_DFL, None)
+            spawned.append(self)
+
+        def poll(self):
+            return self._rc
+
+        def terminate(self):
+            self._rc = -15
+
+        def wait(self, timeout=None):
+            if self._rc is None:
+                if '--watch' not in self.cmd and 'http.server' not in self.cmd:
+                    os.kill(os.getpid(), signal.SIGTERM)  # TERM arrives during first collection
+                raise subprocess.TimeoutExpired(self.cmd, timeout)
+            return self._rc
+
+    old_term = signal.getsignal(signal.SIGTERM)
+    old_int = signal.getsignal(signal.SIGINT)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            out = base / 'out'
+            cache_spelling = base / 'skipped' / '..' / 'cache'
+            env = {'OUT_DIR': str(out), 'AGENT_DASHBOARD_CACHE_DIR': str(cache_spelling),
+                   'PORT': '1111', 'DAYS': '7', 'INTERVAL': '1'}
+            with patch.dict(os.environ, env), patch.object(ep.subprocess, 'Popen', FakeProc):
+                rc = ep.main()
+            assert rc == 0
+            assert len(spawned) == 1 and 'http.server' not in spawned[0].cmd
+            assert spawned[0].handler_installed
+            assert spawned[0].env['AGENT_DASHBOARD_CACHE_DIR'] == str((base / 'cache').resolve())
+            assert not (base / 'skipped').exists()
+    finally:
+        signal.signal(signal.SIGTERM, old_term)
+        signal.signal(signal.SIGINT, old_int)
 
 
 if __name__ == '__main__':
