@@ -16,6 +16,6 @@ test -s "$STAGE/dashboard.html"
 
 mkdir -p "$DEST"
 for f in status.json dashboard.html; do
-  cp "$STAGE/$f" "$DEST/.$f.tmp"
-  mv -f "$DEST/.$f.tmp" "$DEST/$f"
+  cp "$STAGE/$f" "$DEST/.$f.$$.tmp"
+  mv -f "$DEST/.$f.$$.tmp" "$DEST/$f"
 done
