@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
 import fcntl
 import json
 import os
@@ -570,6 +571,110 @@ def load_todo(project_dir: Path, errors=None) -> dict:
     return empty
 
 
+# ---------- project icons ----------
+
+ICON_EXT_MIME = {'.png': 'image/png', '.svg': 'image/svg+xml', '.webp': 'image/webp',
+                 '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.ico': 'image/x-icon'}
+ICON_MAX_BYTES = 96 * 1024
+ICON_PREFERRED = ('apple-touch-icon.png', 'apple-touch-icon.svg', 'favicon.svg',
+                  'favicon.png', 'favicon.ico', 'icon.svg', 'icon.png', 'logo.svg',
+                  'logo.png', 'logo.webp', 'brand.svg', 'brand.png')
+ICON_HINT = ('logo', 'icon', 'favicon', 'apple-touch', 'brand', 'mark')
+ICON_SKIP_HINT = ('realtor', 'eho', 'equal-housing', 'compliance', 'social', 'facebook',
+                  'instagram', 'twitter', 'google', 'partner', 'badge', 'sponsor', 'screenshot')
+ICON_SKIP_DIRS = {'node_modules', '.git', 'dist', 'dist-demo', 'build', 'output', 'out',
+                  'coverage', '.next', '.venv', 'venv', '__pycache__', 'demo', 'demos'}
+ICON_MAX_DEPTH = 4
+
+
+def _icon_rank(rel: Path):
+    name = rel.name.lower()
+    parts = len(rel.parts)
+    for i, pref in enumerate(ICON_PREFERRED):
+        if name == pref:
+            return (0, i, parts, name)
+    return (1, 0, parts, len(name), name)
+
+
+def find_icon(project_dir: Path) -> Path | None:
+    """Best logo/icon file in a project: preferred names at shallowest depth."""
+    if not project_dir:
+        return None
+    try:
+        if not project_dir.is_dir():
+            return None
+    except OSError:
+        return None
+    best = None
+    try:
+        for dirpath, dirnames, filenames in os.walk(project_dir):
+            dirnames[:] = [d for d in dirnames if d not in ICON_SKIP_DIRS]
+            rel_dir = Path(dirpath).relative_to(project_dir)
+            if len(rel_dir.parts) >= ICON_MAX_DEPTH:
+                dirnames[:] = []
+            for fname in filenames:
+                lower = fname.lower()
+                suffix = Path(lower).suffix
+                if suffix not in ICON_EXT_MIME:
+                    continue
+                stem = lower[:-len(suffix)] if suffix else lower
+                if any(bad in stem for bad in ICON_SKIP_HINT) or not any(h in stem for h in ICON_HINT):
+                    continue
+                fp = Path(dirpath) / fname
+                try:
+                    rel = fp.relative_to(project_dir)
+                    if len(rel.parts) > ICON_MAX_DEPTH:
+                        continue
+                    # lstat: never follow a symlink, a link could point outside the project
+                    info = fp.lstat()
+                except OSError:
+                    continue
+                if (not stat.S_ISREG(info.st_mode) or info.st_size == 0
+                        or info.st_size > ICON_MAX_BYTES):
+                    continue
+                key = (_icon_rank(rel), info.st_size)
+                if best is None or key < best[0]:
+                    best = (key, fp)
+    except (OSError, ValueError):
+        return None
+    return best[1] if best else None
+
+
+def load_icon(project_dir: Path) -> str | None:
+    """Data URI for the project's icon, or None when it has none.
+
+    The icon must be a real (non-symlink) regular file inside the project:
+    a symlink could point outside of it, so the open uses O_NOFOLLOW and the
+    opened file's identity is checked against the path inside the project.
+    """
+    icon = find_icon(project_dir)
+    if icon is None:
+        return None
+    try:
+        root = project_dir.resolve(strict=True)
+        target = icon.resolve(strict=True)
+        target.relative_to(root)
+        if icon.is_symlink():
+            return None
+        fd = os.open(icon, os.O_RDONLY | os.O_NOFOLLOW)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size == 0 or info.st_size > ICON_MAX_BYTES:
+            return None
+        with os.fdopen(fd, 'rb', closefd=False) as fh:
+            raw = fh.read(ICON_MAX_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    mime = ICON_EXT_MIME.get(icon.suffix.lower())
+    if not mime or not raw or len(raw) > ICON_MAX_BYTES:
+        return None
+    return 'data:' + mime + ';base64,' + base64.b64encode(raw).decode('ascii')
+
+
 # ---------- assembly ----------
 
 def iso(ts) -> str | None:
@@ -615,6 +720,7 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
                 "name": name,
                 "path": path,
                 "todo": {"file": None, "done": 0, "open": 0, "total": 0, "pct": None, "items": []},
+                "icon": None,
                 "hermes": [],
                 "codex": [],
                 "last_at": 0.0,
@@ -669,6 +775,7 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
     for b in projects.values():
         b["todo"] = load_todo(Path(b["path"]), errors) if b["path"] else {
             "file": None, "done": 0, "open": 0, "total": 0, "pct": None, "items": []}
+        b["icon"] = load_icon(Path(b["path"])) if b["path"] else None
         b["hermes"].sort(key=lambda s: -ts_value(s["last_at"]))
         b["codex"].sort(key=lambda s: -ts_value(s["last_at"]))
         b["last_at"] = iso(b["last_at"]) if b["last_at"] else None

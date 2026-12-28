@@ -945,6 +945,7 @@ def test_template():
                    'running': 0, 'todo_done': 1, 'todo_total': 2},
         'projects': [
             {'name': 'alpha <zz>', 'path': '/tmp/alpha', 'running': 0,
+             'icon': 'data:image/svg+xml;base64,PHN2Zy8+',
              'last_at': '2026-01-02T03:00:00+00:00', 'hermes_total': 1, 'codex_total': 0,
              'todo': {'file': '/tmp/alpha/docs/TODO.md', 'done': 1, 'open': 1, 'total': 2,
                       'pct': 50, 'first_open': 'open thing', 'items_truncated': False,
@@ -998,6 +999,9 @@ def test_template():
     tile = {k: next(t for t in tiles if f'data-key="{k}"' in t)
             for k in ('/tmp/alpha', '/tmp/beta', '/tmp/gamma', '/tmp/delta')}
     assert '50%' in tile['/tmp/alpha'] and 'no list' not in tile['/tmp/alpha']
+    assert '<img class="ico" src="data:image/svg+xml;base64,PHN2Zy8+"' in tile['/tmp/alpha']
+    assert 'class="ico"' not in tile['/tmp/beta']
+    assert 'class="cico"' in det['alpha <zz>'] and 'class="cico"' not in det['beta']
     assert 'no list' in tile['/tmp/beta'] and 'no checkboxes' not in tile['/tmp/beta']
     assert 'unreadable' in tile['/tmp/gamma'] and 'no list' not in tile['/tmp/gamma']
     assert 'no checkboxes' in tile['/tmp/delta'] and 'no list' not in tile['/tmp/delta']
@@ -1010,6 +1014,57 @@ def test_template():
     out = json.loads(subprocess.check_output(['node', '-e', js, json.dumps(data)]))
     err = out['nodes']['errors']['innerHTML']
     assert 'Incomplete snapshot — 2' in err and '&lt;bad&gt;' in err and 'a&amp;b' in err
+
+
+def test_find_icon_prefers_standard_names_and_skips_third_party():
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        (base / 'public' / 'assets' / 'projects' / 'other').mkdir(parents=True)
+        (base / 'public' / 'assets' / 'projects' / 'other' / 'other-logo.png').write_bytes(b'x' * 10)
+        (base / 'public' / 'assets' / 'realtor-logo.png').write_bytes(b'y' * 10)
+        (base / 'public' / 'favicon.svg').write_text('<svg/>')
+        found = collect.find_icon(base)
+        assert found is not None and found.name == 'favicon.svg'
+        uri = collect.load_icon(base)
+        assert uri and uri.startswith('data:image/svg+xml;base64,')
+        assert uri.count('base64,') == 1  # only the selected icon is encoded
+        assert collect.load_icon(base) == uri
+
+
+def test_find_icon_skips_oversized_and_third_party_only():
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        (base / 'public').mkdir()
+        (base / 'public' / 'big-logo.png').write_bytes(b'0' * (collect.ICON_MAX_BYTES + 1))
+        assert collect.find_icon(base) is None
+        (base / 'public' / 'realtor-logo.png').write_bytes(b'x' * 100)
+        assert collect.find_icon(base) is None
+        (base / 'public' / 'logo.png').write_bytes(b'x' * 100)
+        found = collect.find_icon(base)
+        assert found is not None and found.name == 'logo.png'
+        assert collect.load_icon(base).startswith('data:image/png;base64,')
+
+
+def test_find_icon_rejects_symlink_outside_project():
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        proj = base / 'proj'
+        (proj / 'public').mkdir(parents=True)
+        outside = base / 'outside.svg'
+        outside.write_text('<svg>secret</svg>')
+        (proj / 'public' / 'favicon.svg').symlink_to(outside)
+        assert collect.find_icon(proj) is None
+        assert collect.load_icon(proj) is None
+        (proj / 'logo.png').write_bytes(b'x' * 50)  # local real file still wins
+        found = collect.find_icon(proj)
+        assert found is not None and found.name == 'logo.png'
+        assert collect.load_icon(proj).startswith('data:image/png;base64,')
+
+
+def test_find_icon_missing_dir_returns_none():
+    with tempfile.TemporaryDirectory() as d:
+        assert collect.find_icon(Path(d) / 'nope') is None
+        assert collect.load_icon(Path(d) / 'nope') is None
 
 
 def test_paths_from_env_overrides():

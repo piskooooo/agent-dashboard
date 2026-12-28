@@ -78,6 +78,18 @@ The session data lives only on the Mac (`~/.hermes/state.db`,
 Open `http://<nas>:8787/dashboard.html`. The page still re-reads `status.json`
 every 15 s, so it updates within two minutes of the last publish.
 
+## Project icons
+
+Each tile shows the project's own logo when the repo has one: the collector looks
+for `apple-touch-icon.*`, `favicon.*`, `icon.*`, `logo.*` or `brand.*`, or any
+image whose name contains logo/icon/favicon/brand/mark, preferring those
+standard names first and then the shallowest file (skipping `node_modules`,
+`dist`, `build`, `output`, `demo`). Third-party marks (realtor, equal-housing,
+compliance, social…) and files over 96 KB are ignored; symlinks are never
+followed, so an icon must be a real file inside the project.
+The icon is embedded in `status.json` as a data URI (no extra file requests).
+Projects without one keep the text-only tile.
+
 ## Progress bar
 
 Add `docs/TODO.md` to any repo under `~/Documents`:
