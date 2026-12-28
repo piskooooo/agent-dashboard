@@ -90,16 +90,6 @@ followed, so an icon must be a real file inside the project.
 The icon is embedded in `status.json` as a data URI (no extra file requests).
 Projects without one keep the text-only tile.
 
-## Console layout
-
-The left rail is a shelf of project carts (icon, name, activity dot, TODO %).
-Clicking a cart loads it into the console unit pinned at the bottom-left: the
-cart sits in the slot and two decorative controller pads sit below it
-(Controller 1 · Hermes, Controller 2 · Codex). The main stage on the right shows
-the selected project's sessions and TODO. The view is purely visual — the
-controller pads do not launch anything; chats are started in the Hermes / Codex
-desktop apps as usual.
-
 ## Progress bar
 
 Add `docs/TODO.md` to any repo under `~/Documents`:

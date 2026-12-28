@@ -988,13 +988,8 @@ def test_template():
     const fetch = () => Promise.reject(new Error('no network'));''' + script + '''
     const D = JSON.parse(process.argv[1]);
     const det = {};
-    model = buildProjects(D);
-    for (const p of model.projects) det[p.name] = detailHtml(p);
-    const con = {};
-    expanded = null; con.empty = consoleView();
-    expanded = '/tmp/alpha'; con.alpha = consoleView(); con.alphaDetail = detailView();
-    expanded = '/tmp/beta'; con.beta = consoleView();
-    console.log(JSON.stringify({nodes, det, con}));'''
+    for (const p of buildProjects(D).projects) det[p.name] = detailHtml(p);
+    console.log(JSON.stringify({nodes, det}));'''
     out = json.loads(subprocess.check_output(['node', '-e', js, json.dumps(data)]))
     nodes, det = out['nodes'], out['det']
     grid = nodes['grid']['innerHTML']
@@ -1007,14 +1002,6 @@ def test_template():
     assert '<img class="ico" src="data:image/svg+xml;base64,PHN2Zy8+"' in tile['/tmp/alpha']
     assert 'class="ico"' not in tile['/tmp/beta']
     assert 'class="cico"' in det['alpha <zz>'] and 'class="cico"' not in det['beta']
-    con = out['con']
-    assert 'insert a cart' in con['empty']
-    assert 'Controller 1' in con['alpha'] and 'Controller 2' in con['alpha']
-    assert 'alpha &lt;zz&gt;' in con['alpha']
-    assert 'alpha &lt;zz&gt;' in con['alphaDetail']
-    # purely visual: the console never renders a launch link
-    for k in ('empty', 'alpha', 'beta'):
-        assert 'hermesdash' not in con[k] and '<a ' not in con[k]
     assert 'no list' in tile['/tmp/beta'] and 'no checkboxes' not in tile['/tmp/beta']
     assert 'unreadable' in tile['/tmp/gamma'] and 'no list' not in tile['/tmp/gamma']
     assert 'no checkboxes' in tile['/tmp/delta'] and 'no list' not in tile['/tmp/delta']
