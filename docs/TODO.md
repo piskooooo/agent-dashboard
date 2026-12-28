@@ -2,6 +2,6 @@
 
 - [x] Read Hermes + Codex session stores read-only and group by project
 - [x] Progress bar from docs/TODO.md checkboxes
-- [ ] Start --watch automatically at login (launchd)
+- [x] Seed docs/TODO.md in the top projects from their existing backlog notes
 - [ ] Click a session row to open it in Hermes / Codex
-- [ ] Seed docs/TODO.md in the top projects from their existing backlog notes
+- [ ] Package as a Docker container (paths must become configurable instead of ~/.hermes, ~/.codex, ~/Documents)

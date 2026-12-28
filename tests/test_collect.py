@@ -121,6 +121,9 @@ def test_projects_with_todo_lists_only_listed_repos():
         (docs / "has" / "docs" / "TODO.md").write_text("- [ ] a\n")
         (docs / "hasnot").mkdir()
         (docs / "file.txt").write_text("x")
+        # hidden dirs (relocation leftovers) must not become TODO-only project cards
+        (docs / ".relocation-leftover" / "docs").mkdir(parents=True)
+        (docs / ".relocation-leftover" / "docs" / "TODO.md").write_text("- [ ] a\n")
         assert collect.projects_with_todo(docs) == [docs / "has"]
 
 

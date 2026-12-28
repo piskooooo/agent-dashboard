@@ -418,6 +418,9 @@ def projects_with_todo(docs_dir: Path, errors=None) -> list[Path]:
         return out
     for child in children:
         try:
+            # Hidden directories (relocation leftovers, .git, caches) are not projects.
+            if child.name.startswith('.'):
+                continue
             if child.is_dir() and next(_todo_candidates(child), None):
                 out.append(child)
         except OSError as exc:
