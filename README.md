@@ -25,6 +25,16 @@ python3 -m http.server 8787 --bind 127.0.0.1
 open http://127.0.0.1:8787/dashboard.html
 ```
 
+For the Pin + group editor locally, serve through `serve.py` (writes the sidecar
+`--cfg` file and exposes `/api/overrides`):
+
+```
+mkdir -p out && cp template.html out/
+python3 collect.py --out-dir out
+python3 serve.py --data out --cfg /tmp/ad-overrides.json --bind 127.0.0.1
+open http://127.0.0.1:8787/dashboard.html
+```
+
 `python3 collect.py` once takes ~3.5s over a 7-day window. `--days 14` widens it.
 
 ## Docker
@@ -67,7 +77,7 @@ The session data lives only on the Mac (`~/.hermes/state.db`,
 `~/.codex/sessions`), so the collection stays there and the NAS hosts the page:
 
 1. Mac: `scripts/publish.sh` runs `collect.py` in a temp dir and atomically
-   copies `status.json` + `dashboard.html` to
+   copies `status.json` + `dashboard.html` + `serve.py` to
    `/Volumes/Projects/agent-dashboard-data` (`/mnt/user/Projects/agent-dashboard-data`
    on the NAS). A Hermes cron job (`agent-dashboard-publish`, every 2 min, no
    model) runs it: `hermes cron list` shows it.

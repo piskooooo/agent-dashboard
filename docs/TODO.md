@@ -13,5 +13,6 @@
 - [x] In-page Pin + Group editor (serve.py /api/overrides + overrides.json sidecar) — built,
       independent review PASS, deployed to the NAS
 - [x] Swap the NAS container to serve.py + rw /cfg mount, publish, verify
-- [ ] Add browser-level regression tests for the template (fold/scroll preservation, filters)
+- [ ] Add browser-level regression tests for the template (fold/scroll preservation, filters
+      remain; Chrome CDP hold/refusal and Pin/Group flows are already covered)
 - [ ] Parked: launch Hermes/Codex from a cart (a browser page cannot reach the CLIs; see README)

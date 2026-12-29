@@ -43,7 +43,7 @@ This repo's own task list is `docs/TODO.md` — one checkbox per item, kept prun
   third-party marks skipped, symlinks and unreadable files never used) and are
   embedded as data URIs in `status.json`.
 - **Deployment is the Unraid NAS.** The Mac runs `scripts/publish.sh` on a Hermes
-  cron (every 2 min) to publish `status.json` + `dashboard.html` into
+  cron (every 2 min) to publish `status.json` + `dashboard.html` + `serve.py` into
   `/Volumes/Projects/agent-dashboard-data`; the Unraid container
   `agent-dashboard` (runs `python3 /data/serve.py --data /data --cfg /cfg/overrides.json`,
   template `my-agent-dashboard.xml`; `/data` read-only, `/cfg` read-write) serves that
