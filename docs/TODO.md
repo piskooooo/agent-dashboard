@@ -10,8 +10,8 @@
 - [x] Homarr-style tiles (icon, name, status dot), emoji fallback icons, teal done %
 - [x] Website links from sites.json, overrides file, state filters, 14-day history sparkline, staleness marker
 - [x] Pin projects and sort groups in the grid (read from projects.json)
-- [ ] In-page Pin + Group editor (serve.py /api/overrides + overrides.json sidecar) — built,
-      independent review in progress
-- [ ] Swap the NAS container to serve.py + rw /cfg mount, publish, verify
+- [x] In-page Pin + Group editor (serve.py /api/overrides + overrides.json sidecar) — built,
+      independent review PASS, deployed to the NAS
+- [x] Swap the NAS container to serve.py + rw /cfg mount, publish, verify
 - [ ] Add browser-level regression tests for the template (fold/scroll preservation, filters)
 - [ ] Parked: launch Hermes/Codex from a cart (a browser page cannot reach the CLIs; see README)

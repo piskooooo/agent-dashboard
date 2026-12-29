@@ -45,9 +45,8 @@ This repo's own task list is `docs/TODO.md` — one checkbox per item, kept prun
 - **Deployment is the Unraid NAS.** The Mac runs `scripts/publish.sh` on a Hermes
   cron (every 2 min) to publish `status.json` + `dashboard.html` into
   `/Volumes/Projects/agent-dashboard-data`; the Unraid container
-  `agent-dashboard` (intended: `python3 /data/serve.py --data /data --cfg /cfg/overrides.json`,
-  template `my-agent-dashboard.xml`; the live container still runs
-  `python3 -m http.server 8787 --directory /data` until the sidecar swap lands) serves that
+  `agent-dashboard` (runs `python3 /data/serve.py --data /data --cfg /cfg/overrides.json`,
+  template `my-agent-dashboard.xml`; `/data` read-only, `/cfg` read-write) serves that
   share on `http://192.168.1.69:8787/dashboard.html`. `serve.py` adds `GET/POST
   /api/overrides` (pin + group only), writing `/cfg/overrides.json` ←
   `/mnt/user/Projects/agent-dashboard-config`, which the collector reads via

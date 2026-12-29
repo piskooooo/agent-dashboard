@@ -71,11 +71,10 @@ The session data lives only on the Mac (`~/.hermes/state.db`,
    `/Volumes/Projects/agent-dashboard-data` (`/mnt/user/Projects/agent-dashboard-data`
    on the NAS). A Hermes cron job (`agent-dashboard-publish`, every 2 min, no
    model) runs it: `hermes cron list` shows it.
-2. Unraid: container `agent-dashboard` (`python:3.12-slim`) — intended deployment once the
-   sidecar swap lands: runs `python3 /data/serve.py --data /data --cfg /cfg/overrides.json`,
-   with `/data` (read-only) as `/mnt/user/Projects/agent-dashboard-data` and `/cfg`
-   (read-write) as `/mnt/user/Projects/agent-dashboard-config`. The live container still runs
-   `python3 -m http.server 8787 --directory /data` on the read-only mount until then.
+2. Unraid: container `agent-dashboard` (`python:3.12-slim`) runs
+   `python3 /data/serve.py --data /data --cfg /cfg/overrides.json`, with `/data`
+   (read-only) as `/mnt/user/Projects/agent-dashboard-data` and `/cfg` (read-write) as
+   `/mnt/user/Projects/agent-dashboard-config`.
    Template: `/boot/config/plugins/dockerMan/templates-user/my-agent-dashboard.xml`.
 
 Open `http://<nas>:8787/dashboard.html`. The page still re-reads `status.json`
