@@ -3,7 +3,7 @@ FROM python:3.12-slim
 ARG USER_HOME=/root
 
 WORKDIR /app
-COPY collect.py template.html entrypoint.py ./
+COPY collect.py template.html entrypoint.py sites.json ./
 
 # The host's ~/Projects is a symlink to its (SMB) projects volume. Bake the same
 # alias into the image so recorded ~/Projects/... session paths resolve without

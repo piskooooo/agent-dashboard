@@ -21,6 +21,7 @@ import secrets
 import shutil
 import sqlite3
 import stat
+import ipaddress
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,7 @@ import time
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 def _env_path(name: str, default: Path) -> Path:
     raw = os.environ.get(name)
@@ -971,6 +973,50 @@ def load_repo_url(project_dir: Path) -> str | None:
     return github_url(out.stdout.decode('utf-8', 'replace').rstrip('\r\n'))
 
 
+# ---------- website links ----------
+
+SITES_MAX_BYTES = 64 * 1024
+SITE_HOST_NUM = re.compile(r'[0-9.]+')
+
+
+def valid_site_url(value) -> bool:
+    """Absolute https URL with a real host (rejects 256.256.256.256-style bogus IPs)."""
+    if not isinstance(value, str) or not value or value != value.strip():
+        return False
+    if any(ch.isspace() for ch in value):
+        return False
+    try:
+        sp = urlsplit(value)
+    except ValueError:
+        return False
+    if sp.scheme != 'https' or not sp.hostname:
+        return False
+    host = sp.hostname
+    if SITE_HOST_NUM.fullmatch(host):
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return False
+    elif '.' not in host:
+        return False
+    return True
+
+
+def load_sites(path: Path | None = None) -> dict:
+    """Project directory name -> website URL, from sites.json next to collect.py."""
+    if path is None:
+        path = Path(__file__).with_name('sites.json')
+    try:
+        if path.stat().st_size > SITES_MAX_BYTES:
+            return {}
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and valid_site_url(v)}
+
+
 # ---------- assembly ----------
 
 def iso(ts) -> str | None:
@@ -1018,6 +1064,7 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
                 "todo": {"file": None, "done": 0, "open": 0, "total": 0, "pct": None, "items": []},
                 "icon": None,
                 "repo": None,
+                "site": None,
                 "hermes": [],
                 "codex": [],
                 "last_at": 0.0,
@@ -1075,11 +1122,13 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
         except (ValueError, RuntimeError, OSError) as exc:
             _unreadable(repo_dir, exc, errors, 'git')
 
+    sites = load_sites()
     for b in projects.values():
         b["todo"] = load_todo(Path(b["path"]), errors) if b["path"] else {
             "file": None, "done": 0, "open": 0, "total": 0, "pct": None, "items": []}
         b["icon"] = load_icon(Path(b["path"])) if b["path"] else None
         b["repo"] = load_repo_url(Path(b["path"])) if b["path"] else None
+        b["site"] = sites.get(b["name"])
         b["hermes"].sort(key=lambda s: -ts_value(s["last_at"]))
         b["codex"].sort(key=lambda s: -ts_value(s["last_at"]))
         b["last_at"] = iso(b["last_at"]) if b["last_at"] else None

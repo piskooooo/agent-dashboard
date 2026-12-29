@@ -947,6 +947,7 @@ def test_template():
             {'name': 'alpha <zz>', 'path': '/tmp/alpha', 'running': 0,
              'icon': 'data:image/svg+xml;base64,PHN2Zy8+',
              'repo': 'https://github.com/piskooooo/alpha',
+             'site': 'https://alpha.example',
              'last_at': '2026-01-02T03:00:00+00:00', 'hermes_total': 1, 'codex_total': 0,
              'todo': {'file': '/tmp/alpha/docs/TODO.md', 'done': 1, 'open': 1, 'total': 2,
                       'pct': 50, 'first_open': 'open thing', 'items_truncated': False,
@@ -1010,6 +1011,12 @@ def test_template():
     tile = {k: next(t for t in tiles if f'data-key="{k}"' in t)
             for k in ('/tmp/alpha', '/tmp/beta', '/tmp/gamma', '/tmp/delta')}
     assert '50%' in tile['/tmp/alpha'] and 'no list' not in tile['/tmp/alpha']
+    assert 'tstat pct' in tile['/tmp/alpha'] and 'tstat pct' not in tile['/tmp/beta']
+    assert 'class="csite" href="https://alpha.example"' in det['alpha <zz>'] and 'csite' not in det['beta']
+    data['projects'][0]['site'] = 'https://256.256.256.256/'
+    out = json.loads(subprocess.check_output(['node', '-e', js, json.dumps(data)]))
+    assert 'csite' not in out['det']['alpha <zz>']
+    assert 'v pct' in det['alpha <zz>']
     assert '<img class="ico" src="data:image/svg+xml;base64,PHN2Zy8+"' in tile['/tmp/alpha']
     assert 'class="ico"' not in tile['/tmp/beta']
     assert '<span class="ico emo"' in tile['/tmp/beta'] and 'class="cico emo"' in det['beta']
@@ -1105,6 +1112,31 @@ def test_load_repo_url_rejects_oversized_config():
         (repo / '.git' / 'config').write_text(
             (repo / '.git' / 'config').read_text() + '#\n' * (260 * 1024))
         assert collect.load_repo_url(repo) is None
+
+
+def test_load_sites_reads_sites_json():
+    sites = collect.load_sites()
+    assert isinstance(sites, dict)
+    assert sites.get('homebase-crm') == 'https://homebasecrm.com'
+
+
+def test_valid_site_url_and_load_sites_limits():
+    assert collect.valid_site_url('https://review.example:8443/')
+    assert collect.valid_site_url('https://review.example?view=done')
+    assert not collect.valid_site_url('https://256.256.256.256/')
+    assert not collect.valid_site_url('http://example.com/')
+    assert not collect.valid_site_url('https://github.com/o/r notaurl')
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        deep = base / 'deep.json'
+        deep.write_text('[' * 5000 + ']' * 5000)
+        assert collect.load_sites(deep) == {}
+        big = base / 'big.json'
+        big.write_text('{"a": "https://a.example"}' + ' ' * (collect.SITES_MAX_BYTES + 10))
+        assert collect.load_sites(big) == {}
+        ok = base / 'ok.json'
+        ok.write_text('{"a": "https://a.example", "b": "https://256.256.256.256/", "c": 5}')
+        assert collect.load_sites(ok) == {'a': 'https://a.example'}
 
 
 def test_projects_with_git_includes_repos_without_sessions():

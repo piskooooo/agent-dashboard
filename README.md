@@ -99,6 +99,13 @@ read with `git config --local --no-includes --get remote.origin.url` alongside t
 nothing is fetched from GitHub. The collector needs `git` on PATH (the Docker image
 installs it); without git the links are simply omitted.
 
+## Website links
+
+`sites.json` (repo root) maps a project directory name to its live site, e.g.
+`"homebase-crm": "https://homebasecrm.com"`. The expanded detail shows that link
+next to the GitHub one. Entries must be `https://` URLs; a missing file simply
+means no website links.
+
 ## Progress bar
 
 Add `docs/TODO.md` to any repo under `~/Documents`:

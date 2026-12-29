@@ -61,6 +61,7 @@
   .tile .tart .ico{width:58px;height:58px;border-radius:10px;object-fit:contain;background:transparent;flex:none}
   .tile .tart .ico.emo{font-size:46px;line-height:1;display:inline-flex;align-items:center;justify-content:center;background:transparent}
   .tile .tfoot{display:flex;align-items:center;justify-content:space-between;width:100%;gap:6px;padding:0 2px;min-height:12px}
+  .tile .tstat.pct{color:var(--hermes)}
   .tile .tstat{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums;
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:auto}
   .tile .dot{width:10px;height:10px;border-radius:99px;background:#3a4353;flex:none;margin-left:auto}
@@ -77,12 +78,14 @@
   .detail.run{border-color:rgba(74,222,128,.35)}
   .chead{display:flex;align-items:flex-start;gap:12px}
   .cname{font-weight:640;font-size:15px;letter-spacing:-.01em;min-width:0}
-  .crepo{display:inline-block;margin-top:3px;color:var(--muted);font-size:11.5px;text-decoration:none}
-  .crepo:hover{color:var(--text);text-decoration:underline}
+  .crepo,.csite{display:inline-block;margin-top:3px;margin-right:10px;color:var(--muted);font-size:11.5px;text-decoration:none;
+    max-width:100%;overflow-wrap:anywhere}
+  .crepo:hover,.csite:hover{color:var(--text);text-decoration:underline}
   .cpath{color:var(--faint);font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
     margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:560px}
   .cpct{margin-left:auto;text-align:right;flex:none}
   .cpct .v{font-size:21px;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1}
+  .cpct .v.pct{color:var(--hermes)}
   .cpct .v small{font-size:11px;color:var(--muted);font-weight:500;margin-left:1px}
   .cpct .k{font-size:10.5px;color:var(--faint);margin-top:3px}
   .dbar{height:5px;border-radius:99px;background:#1e2532;overflow:hidden;margin:11px 0 5px}
@@ -243,6 +246,14 @@ const EMOJI_KEYWORDS = [
 ];
 const EMOJI_POOL = ['📁','🗂️','📦','🧭','🛠️','📝','🧮','🔧','📐','🎛️','🧱','🪧'];
 function iconOf(p){ return (p && typeof p.icon === 'string' && p.icon.startsWith('data:image/')) ? p.icon : ''; }
+function anySpace(s){ return /\s/.test(String(s)); }
+function siteUrl(p){
+  if (!p || typeof p.site !== 'string' || anySpace(p.site)) return '';
+  try {
+    const u = new URL(p.site);
+    return (u.protocol === 'https:' && u.hostname) ? p.site : '';
+  } catch (e) { return ''; }
+}
 function iconTag(p, cls){
   const src = iconOf(p);
   if (src) return `<img class="${cls}" src="${esc(src)}" alt="" data-emoji="${esc(emojiFor(p))}" loading="lazy">`;
@@ -507,9 +518,10 @@ function detailHtml(p){
         <div class="cname">${iconTag(p, 'cico')}${esc(displayName(p))}</div>
         <div class="cpath" title="${esc(p.path)}">${esc(p.path)}</div>
         ${repoUrl(p) ? `<a class="crepo" href="${esc(repoUrl(p))}" target="_blank" rel="noopener">${esc(repoUrl(p).replace(/^https:\/\//, ''))} ↗</a>` : ''}
+        ${siteUrl(p) ? `<a class="csite" href="${esc(siteUrl(p))}" target="_blank" rel="noopener">${esc(siteUrl(p).replace(/^https:\/\//, ''))} ↗</a>` : ''}
       </div>
       <div class="cpct">
-        ${hasList ? `<div class="v">${td.pct}<small>%</small></div>` : ''}
+        ${hasList ? `<div class="v pct">${td.pct}<small>%</small></div>` : ''}
         <div class="k">${p.running ? '<span style="color:var(--run)">running</span>' : p.last_at ? 'last ' + esc(ago(p.last_at)) : ''}</div>
       </div>
     </div>${todoBlock}${sessionInfo(p)}${todoList(td)}`;
@@ -557,7 +569,7 @@ function tileHtml(p){
   return `<button class="tile ${p.running ? 'run' : ''} ${isOpen ? 'open' : ''}" data-key="${esc(keyOf(p))}" aria-expanded="${isOpen}" title="${esc(p.name)}">
     <span class="name">${esc(displayName(p))}</span>
     <span class="tart">${iconTag(p, 'ico')}</span>
-    <span class="tfoot"><span class="tstat">${stat}</span><span class="dot" title="${p.running ? 'running' : 'idle'}"></span></span>
+    <span class="tfoot"><span class="tstat ${hasList ? 'pct' : ''}">${stat}</span><span class="dot" title="${p.running ? 'running' : 'idle'}"></span></span>
   </button>`;
 }
 
