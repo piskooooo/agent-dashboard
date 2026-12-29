@@ -1020,6 +1020,12 @@ def test_template():
     data['projects'][0]['site'] = 'https://256.256.256.256/'
     out = json.loads(subprocess.check_output(['node', '-e', js, json.dumps(data)]))
     assert 'csite' not in out['det']['alpha <zz>']
+    data['projects'][0]['group'] = 'Alpha'
+    data['projects'][1]['pin'] = 0
+    out2 = json.loads(subprocess.check_output(['node', '-e', js, json.dumps(data)]))
+    g2 = out2['nodes']['grid']['innerHTML']
+    assert 'class="pin"' in g2 and '>Pinned<' in g2 and '>Alpha<' in g2
+    assert g2.index('>Pinned<') < g2.index('>Alpha<')
     assert 'v pct' in det['alpha <zz>']
     assert '<img class="ico" src="data:image/svg+xml;base64,PHN2Zy8+"' in tile['/tmp/alpha']
     assert 'class="ico"' not in tile['/tmp/beta']
@@ -1118,6 +1124,15 @@ def test_load_repo_url_rejects_oversized_config():
         (repo / '.git' / 'config').write_text(
             (repo / '.git' / 'config').read_text() + '#\n' * (260 * 1024))
         assert collect.load_repo_url(repo) is None
+
+
+def test_projects_cfg_pin_order_and_groups():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = Path(d) / 'projects.json'
+        cfg.write_text(json.dumps({'pin': ['b', 'a', 3], 'group': {'a': 'G'}}))
+        out = collect.load_projects_cfg(cfg)
+        assert out['pin'] == ['b', 'a']
+        assert out['group'] == {'a': 'G'}
 
 
 def test_projects_cfg_overrides():

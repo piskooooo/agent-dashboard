@@ -112,10 +112,13 @@ means no website links.
 
 ```json
 { "hide": ["candidate"], "rename": {"homebase-crm": "HomeBase"},
-  "emoji": {"agent-dashboard": "🤖"}, "group": {"homebase-crm": "Fat Cat Finance"} }
+  "emoji": {"agent-dashboard": "🤖"}, "group": {"homebase-crm": "Fat Cat Finance"},
+  "pin": ["homebase-crm", "fatcat.finance"] }
 ```
 
-`group` adds a section heading in the grid. The collector also keeps a small
+`group` adds a section heading in the grid (groups sort alphabetically, ungrouped last).
+`pin` puts the listed projects first, in that order, with a 📌 marker (under a `Pinned`
+heading when groups are in use). The collector also keeps a small
 history file in its cache dir (`$AGENT_DASHBOARD_CACHE_DIR/history.json`, default
 `~/Library/Caches/agent-dashboard/history.json`) with one row per day (sessions,
 todo totals, per-project counts keyed by path) so the expanded detail can draw a

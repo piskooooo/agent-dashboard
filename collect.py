@@ -1028,7 +1028,7 @@ def load_projects_cfg(path: Path | None = None) -> dict:
     """Optional projects.json: {"hide": [...], "rename": {name: label}, "emoji": {name: emoji}}."""
     if path is None:
         path = Path(__file__).with_name('projects.json')
-    out = {'hide': set(), 'rename': {}, 'emoji': {}, 'group': {}}
+    out = {'hide': set(), 'rename': {}, 'emoji': {}, 'group': {}, 'pin': []}
     try:
         if path.stat().st_size > PROJECTS_CFG_MAX_BYTES:
             return out
@@ -1040,6 +1040,9 @@ def load_projects_cfg(path: Path | None = None) -> dict:
     hide = data.get('hide')
     if isinstance(hide, list):
         out['hide'] = {h for h in hide if isinstance(h, str)}
+    pin = data.get('pin')
+    if isinstance(pin, list):
+        out['pin'] = [x for x in pin if isinstance(x, str)]
     for key in ('rename', 'emoji', 'group'):
         m = data.get(key)
         if isinstance(m, dict):
@@ -1355,6 +1358,8 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
             b['emoji'] = cfg['emoji'][b['name']]
         if b['name'] in cfg['group']:
             b['group'] = cfg['group'][b['name']]
+        if b['name'] in cfg['pin']:
+            b['pin'] = cfg['pin'].index(b['name'])
     totals = {
         "projects": len(plist),
         "hermes_sessions": sum(b.get("hermes_total", 0) for b in plist),
