@@ -84,6 +84,8 @@
   .detail.run{border-color:rgba(74,222,128,.35)}
   .chead{display:flex;align-items:flex-start;gap:12px}
   .cname{font-weight:640;font-size:15px;letter-spacing:-.01em;min-width:0}
+  .crepo{display:inline-block;margin-top:3px;color:var(--muted);font-size:11.5px;text-decoration:none}
+  .crepo:hover{color:var(--text);text-decoration:underline}
   .cpath{color:var(--faint);font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
     margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:560px}
   .cpct{margin-left:auto;text-align:right;flex:none}
@@ -231,6 +233,13 @@ function validStatus(data){
       [p.hermes,p.codex].every(rows => Array.isArray(rows) && rows.every(session)));
 }
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const GH_REPO_RE = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+function repoUrl(p){
+  if (!p || typeof p.repo !== 'string' || !GH_REPO_RE.test(p.repo)) return '';
+  const segs = p.repo.slice('https://github.com/'.length).split('/');
+  return segs.some(s => s === '.' || s === '..') ? '' : p.repo;
+}
+
 function ago(ts){
   if(!ts) return '';
   const d = (Date.now() - new Date(ts).getTime())/1000;
@@ -465,6 +474,7 @@ function detailHtml(p){
       <div style="min-width:0">
         <div class="cname">${p.icon ? `<img class="cico" src="${esc(p.icon)}" alt="">` : ''}${esc(displayName(p))}</div>
         <div class="cpath" title="${esc(p.path)}">${esc(p.path)}</div>
+        ${repoUrl(p) ? `<a class="crepo" href="${esc(repoUrl(p))}" target="_blank" rel="noopener">${esc(repoUrl(p).replace(/^https:\/\//, ''))} ↗</a>` : ''}
       </div>
       <div class="cpct">
         ${hasList ? `<div class="v">${td.pct}<small>%</small></div>` : ''}

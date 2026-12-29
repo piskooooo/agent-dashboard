@@ -90,6 +90,14 @@ followed, so an icon must be a real file inside the project.
 The icon is embedded in `status.json` as a data URI (no extra file requests).
 Projects without one keep the text-only tile.
 
+## GitHub link
+
+Expanding a project shows a GitHub link when the repo's `origin` remote points
+at GitHub (https or ssh, normalized to `https://github.com/owner/repo`). It is
+read with `git config --local --no-includes --get remote.origin.url` alongside the icon;
+nothing is fetched from GitHub. The collector needs `git` on PATH (the Docker image
+installs it); without git the links are simply omitted.
+
 ## Progress bar
 
 Add `docs/TODO.md` to any repo under `~/Documents`:

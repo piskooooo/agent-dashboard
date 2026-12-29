@@ -946,6 +946,7 @@ def test_template():
         'projects': [
             {'name': 'alpha <zz>', 'path': '/tmp/alpha', 'running': 0,
              'icon': 'data:image/svg+xml;base64,PHN2Zy8+',
+             'repo': 'https://github.com/piskooooo/alpha',
              'last_at': '2026-01-02T03:00:00+00:00', 'hermes_total': 1, 'codex_total': 0,
              'todo': {'file': '/tmp/alpha/docs/TODO.md', 'done': 1, 'open': 1, 'total': 2,
                       'pct': 50, 'first_open': 'open thing', 'items_truncated': False,
@@ -1002,6 +1003,14 @@ def test_template():
     assert '<img class="ico" src="data:image/svg+xml;base64,PHN2Zy8+"' in tile['/tmp/alpha']
     assert 'class="ico"' not in tile['/tmp/beta']
     assert 'class="cico"' in det['alpha <zz>'] and 'class="cico"' not in det['beta']
+    assert '<a class="crepo" href="https://github.com/piskooooo/alpha" target="_blank" rel="noopener">' in det['alpha <zz>']
+    assert 'crepo' not in det['beta'] and 'github.com' not in det['beta']
+    data['projects'][0]['repo'] = 'javascript:alert(1)'
+    out = json.loads(subprocess.check_output(['node', '-e', js, json.dumps(data)]))
+    assert 'crepo' not in out['det']['alpha <zz>']
+    data['projects'][0]['repo'] = 'https://github.com/owner/..'
+    out = json.loads(subprocess.check_output(['node', '-e', js, json.dumps(data)]))
+    assert 'crepo' not in out['det']['alpha <zz>']
     assert 'no list' in tile['/tmp/beta'] and 'no checkboxes' not in tile['/tmp/beta']
     assert 'unreadable' in tile['/tmp/gamma'] and 'no list' not in tile['/tmp/gamma']
     assert 'no checkboxes' in tile['/tmp/delta'] and 'no list' not in tile['/tmp/delta']
@@ -1059,6 +1068,27 @@ def test_find_icon_rejects_symlink_outside_project():
         found = collect.find_icon(proj)
         assert found is not None and found.name == 'logo.png'
         assert collect.load_icon(proj).startswith('data:image/png;base64,')
+
+
+def test_github_url_normalises_remotes():
+    assert collect.github_url('https://github.com/a/b.git') == 'https://github.com/a/b'
+    assert collect.github_url('git@github.com:a/b.git') == 'https://github.com/a/b'
+    assert collect.github_url('ssh://git@github.com/a/b') == 'https://github.com/a/b'
+    assert collect.github_url('https://gitlab.com/a/b') is None
+    assert collect.github_url('') is None
+
+
+def test_load_repo_url_rejects_oversized_config():
+    with tempfile.TemporaryDirectory() as d:
+        repo = Path(d) / 'proj'
+        repo.mkdir()
+        subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+        subprocess.run(['git', '-C', str(repo), 'remote', 'add', 'origin',
+                        'https://github.com/o/r.git'], check=True)
+        assert collect.load_repo_url(repo) == 'https://github.com/o/r'
+        (repo / '.git' / 'config').write_text(
+            (repo / '.git' / 'config').read_text() + '#\n' * (260 * 1024))
+        assert collect.load_repo_url(repo) is None
 
 
 def test_projects_with_git_includes_repos_without_sessions():
@@ -1549,6 +1579,142 @@ def test_entrypoint_handles_term_during_first_collection_and_normalizes_cache():
     finally:
         signal.signal(signal.SIGTERM, old_term)
         signal.signal(signal.SIGINT, old_int)
+
+
+
+
+def test_load_repo_url_ignores_git_dir_override_and_stub_git():
+    import unittest.mock as mock
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        other = base / 'other'
+        other.mkdir()
+        subprocess.run(['git', 'init', '-q'], cwd=other, check=True)
+        subprocess.run(['git', '-C', str(other), 'remote', 'add', 'origin',
+                        'https://github.com/o/other.git'], check=True)
+        plain = base / 'plain'
+        plain.mkdir()
+        subprocess.run(['git', 'init', '-q'], cwd=plain, check=True)
+        with mock.patch.dict(os.environ, {'GIT_DIR': str(other / '.git')}):
+            assert collect.load_repo_url(plain) is None
+        # a stub .git/HEAD must not inherit the enclosing repo's URL
+        outer = base / 'outer'
+        outer.mkdir()
+        subprocess.run(['git', 'init', '-q'], cwd=outer, check=True)
+        subprocess.run(['git', '-C', str(outer), 'remote', 'add', 'origin',
+                        'https://github.com/o/outer.git'], check=True)
+        nested = outer / 'nested'
+        (nested / '.git').mkdir(parents=True)
+        (nested / '.git' / 'HEAD').write_text('ref: refs/heads/main\n')
+        assert collect.load_repo_url(nested) is None
+
+
+def test_load_repo_url_tolerates_non_utf8_origin():
+    with tempfile.TemporaryDirectory() as d:
+        repo = Path(d) / 'proj'
+        repo.mkdir()
+        subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+        with open(repo / '.git' / 'config', 'ab') as fh:
+            fh.write(b'[remote "origin"]\n\turl = https://github.com/o/\xffx.git\n')
+        assert collect.load_repo_url(repo) is None
+
+
+def test_github_url_rejects_dot_segments():
+    assert collect.github_url('https://github.com/owner/..') is None
+    assert collect.github_url('https://github.com/./repo') is None
+    assert collect.github_url('https://github.com/owner/repo') == 'https://github.com/owner/repo'
+
+
+def test_oversized_config_is_rejected_before_git_runs():
+    import unittest.mock as mock
+    with tempfile.TemporaryDirectory() as d:
+        repo = Path(d) / 'proj'
+        repo.mkdir()
+        subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+        (repo / '.git' / 'config').write_text(
+            '[remote "origin"]\n\turl = https://github.com/o/r.git\n' + '#\n' * (260 * 1024))
+        def boom(*a, **k):
+            raise AssertionError('git must not run on an over-limit config')
+        with mock.patch.object(collect, '_git', boom):
+            assert collect.load_repo_url(repo) is None
+
+
+def test_load_repo_url_trailing_space_project_dir():
+    with tempfile.TemporaryDirectory() as d:
+        repo = Path(d) / 'proj '
+        repo.mkdir()
+        subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+        subprocess.run(['git', '-C', str(repo), 'remote', 'add', 'origin',
+                        'https://github.com/o/r.git'], check=True)
+        assert collect.load_repo_url(repo) == 'https://github.com/o/r'
+
+
+def test_locate_config_preserves_commondir_trailing_space():
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        store = base / 'store '
+        store.mkdir()
+        (store / 'config').write_text('[remote "origin"]\n\turl = https://github.com/o/r.git\n')
+        (store / 'HEAD').write_text('ref: refs/heads/main\n')
+        wd = base / 'gitdir'
+        wd.mkdir()
+        (wd / 'HEAD').write_text('ref: refs/heads/main\n')
+        (wd / 'commondir').write_text(str(store) + '\n')
+        proj = base / 'proj'
+        proj.mkdir()
+        (proj / '.git').write_text('gitdir: ../gitdir\n')
+        assert collect._locate_config(proj) == store / 'config'
+        (wd / 'commondir').write_text('../store /\n')
+        assert collect._locate_config(proj).resolve() == (base / 'store ' / 'config').resolve()
+
+
+def test_load_repo_url_uses_git_itself():
+    with tempfile.TemporaryDirectory() as d:
+        repo = Path(d) / 'proj'
+        repo.mkdir()
+        subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+        assert collect.load_repo_url(repo) is None
+        subprocess.run(['git', 'remote', 'add', 'origin', 'git@github.com:me/proj.git'], cwd=repo, check=True)
+        assert collect.load_repo_url(repo) == 'https://github.com/me/proj'
+        subprocess.run(['git', 'remote', 'set-url', 'origin', 'https://gitlab.com/a/b.git'], cwd=repo, check=True)
+        assert collect.load_repo_url(repo) is None
+
+
+def test_load_repo_url_agrees_with_git_on_tricky_config():
+    cases = [
+        '# note \\\n[remote "origin"]\n\turl = https://github.com/o/r.git\n',
+        '[remote "origin"] # c\n\turl = "https://github.com/o/right"-suffix.git\n',
+        '[remote "upstream"]\n\tfetch = prefix\\\n[remote "origin"]\n\turl = https://github.com/u/up.git\n',
+        '[remote "origin"]\n\turl = https://github.com/o/\\\n  right.git\n',
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        for i, cfg in enumerate(cases):
+            gd = Path(d) / f'repo{i}' / '.git'
+            (gd / 'objects').mkdir(parents=True)
+            (gd / 'refs').mkdir()
+            (gd / 'HEAD').write_text('ref: refs/heads/main\n')
+            (gd / 'config').write_text(cfg)
+            r = subprocess.run(['git', 'config', '--local', '--no-includes', '--get', 'remote.origin.url'],
+                               cwd=gd.parent, capture_output=True, text=True)
+            expected = collect.github_url(r.stdout.strip()) if r.returncode == 0 else None
+            assert collect.load_repo_url(gd.parent) == expected, cfg
+
+
+def test_load_repo_url_follows_worktrees():
+    with tempfile.TemporaryDirectory() as d:
+        repo = Path(d) / 'main'
+        repo.mkdir()
+        run = lambda *a, **k: subprocess.run(a, check=True, capture_output=True, **k)
+        run('git', 'init', '-q', cwd=repo)
+        run('git', '-C', str(repo), 'config', 'user.email', 'a@b.c')
+        run('git', '-C', str(repo), 'config', 'user.name', 't')
+        (repo / 'f.txt').write_text('x')
+        run('git', '-C', str(repo), 'add', '.')
+        run('git', '-C', str(repo), 'commit', '-qm', 'init')
+        run('git', '-C', str(repo), 'remote', 'add', 'origin', 'https://github.com/o/r.git')
+        wt = Path(d) / 'wt'
+        run('git', '-C', str(repo), 'worktree', 'add', '-q', str(wt), '-b', 'x')
+        assert collect.load_repo_url(wt) == 'https://github.com/o/r'
 
 
 if __name__ == '__main__':

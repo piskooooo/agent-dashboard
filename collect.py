@@ -839,6 +839,138 @@ def load_icon(project_dir: Path) -> str | None:
     return None
 
 
+# ---------- github link ----------
+
+GITHUB_URL_RE = re.compile(
+    r'^(?i:ssh://git@github\.com/|git@github\.com:|https?://(?:www\.)?github\.com/)'
+    r'([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$')
+
+
+def github_url(remote: str) -> str | None:
+    """Normalize a GitHub remote (https or ssh) to its web URL; other hosts -> None."""
+    m = GITHUB_URL_RE.match((remote or '').strip())
+    if not m:
+        return None
+    owner, repo = m.group(1), m.group(2)
+    if owner in ('.', '..') or repo in ('.', '..') or repo.endswith('.'):
+        return None
+    return f'https://github.com/{owner}/{repo}'
+
+
+CONFIG_MAX_BYTES = 256 * 1024
+
+
+def _resolve_gitdir(project_dir: Path) -> Path | None:
+    git = project_dir / '.git'
+    try:
+        st = git.lstat()
+    except OSError:
+        return None
+    if stat.S_ISDIR(st.st_mode):
+        return git
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    try:
+        data = _read_bounded(git, GITFILE_MAX_BYTES)
+    except OSError:
+        return None
+    if len(data) > GITFILE_MAX_BYTES:
+        return None
+    text = data.decode('utf-8', 'replace')
+    if text.endswith('\n'):
+        text = text[:-1]
+        if text.endswith('\r'):
+            text = text[:-1]
+    m = re.match(r'gitdir: (.*)\Z', text)
+    if not m or '\x00' in m.group(1):
+        return None
+    target = Path(m.group(1))
+    if not target.is_absolute():
+        target = project_dir / target
+    try:
+        return target if target.is_dir() else None
+    except OSError:
+        return None
+
+
+def _locate_config(project_dir: Path) -> Path | None:
+    """Path of the effective git config (common dir for linked worktrees), no git run."""
+    gd = _resolve_gitdir(project_dir)
+    if gd is None:
+        return None
+    common = gd
+    try:
+        text = _read_bounded(gd / 'commondir', 4096).decode('utf-8', 'replace').rstrip('\r\n')
+    except OSError:
+        text = ''
+    if text:
+        p = Path(text)
+        if not p.is_absolute():
+            p = gd / p
+        try:
+            if p.is_dir():
+                common = p
+        except OSError:
+            pass
+    return common / 'config'
+
+
+def _git_env() -> dict:
+    """Environment for git: drop GIT_DIR/GIT_WORK_TREE/etc so the query is bound to -C."""
+    return {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+
+
+def _git(project_dir: Path, *args, timeout: int = 5):
+    return subprocess.run(['git', '-C', str(project_dir), *args],
+                          capture_output=True, env=_git_env(), timeout=timeout)
+
+
+def load_repo_url(project_dir: Path) -> str | None:
+    """https URL of the project's GitHub origin remote, or None.
+
+    Git itself resolves the value; we only make sure the answer belongs to this
+    checkout (toplevel == project dir), the config is within the size cap, and
+    non-UTF-8 output is tolerated.
+    """
+    if not project_dir:
+        return None
+    try:
+        if not _is_git_checkout(project_dir):
+            return None
+    except OSError:
+        return None
+    # Size-check the effective config BEFORE any git command parses it.
+    cfgpath = _locate_config(project_dir)
+    if cfgpath is None:
+        return None
+    try:
+        info = cfgpath.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > CONFIG_MAX_BYTES:
+            return None
+    except OSError:
+        return None
+    try:
+        top = _git(project_dir, 'rev-parse', '--show-toplevel')
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if top.returncode != 0:
+        return None
+    toplevel = top.stdout.decode('utf-8', 'replace').rstrip('\r\n')
+    try:
+        if Path(toplevel).resolve() != project_dir.resolve():
+            return None
+    except OSError:
+        return None
+    try:
+        out = _git(project_dir, 'config', '--local', '--no-includes', '--get',
+                   'remote.origin.url')
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    return github_url(out.stdout.decode('utf-8', 'replace').rstrip('\r\n'))
+
+
 # ---------- assembly ----------
 
 def iso(ts) -> str | None:
@@ -885,6 +1017,7 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
                 "path": path,
                 "todo": {"file": None, "done": 0, "open": 0, "total": 0, "pct": None, "items": []},
                 "icon": None,
+                "repo": None,
                 "hermes": [],
                 "codex": [],
                 "last_at": 0.0,
@@ -946,6 +1079,7 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
         b["todo"] = load_todo(Path(b["path"]), errors) if b["path"] else {
             "file": None, "done": 0, "open": 0, "total": 0, "pct": None, "items": []}
         b["icon"] = load_icon(Path(b["path"])) if b["path"] else None
+        b["repo"] = load_repo_url(Path(b["path"])) if b["path"] else None
         b["hermes"].sort(key=lambda s: -ts_value(s["last_at"]))
         b["codex"].sort(key=lambda s: -ts_value(s["last_at"]))
         b["last_at"] = iso(b["last_at"]) if b["last_at"] else None
