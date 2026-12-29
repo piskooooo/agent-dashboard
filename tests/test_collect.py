@@ -3801,6 +3801,172 @@ console.log(JSON.stringify(out));
     assert out['disabledTpinFallback'], out
 
 
+def test_template_native_poll_preserves_view():
+    chrome = (shutil.which('google-chrome') or shutil.which('chromium') or
+              '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+    if not Path(chrome).is_file() or not shutil.which('node'):
+        raise unittest.SkipTest('Chrome and Node required')
+    items = [{'done': False, 'text': f'open todo {i}'} for i in range(16)]
+    sessions = [{'id': f'h{i}', 'harness': 'hermes', 'profile': 'default', 'source': 'chat',
+                 'title': f'titled session {i}', 'path': '/tmp/alpha',
+                 'last_at': '2026-01-02T03:00:00+00:00', 'state': 'closed',
+                 'message_count': 2, 'model': 'm'} for i in range(6)]
+    def proj(name, group, todo=None, hermes=()):
+        p = {'name': name, 'path': '/tmp/' + name, 'running': 0,
+             'last_at': '2026-01-02T03:00:00+00:00', 'hermes_total': len(hermes),
+             'codex_total': 0, 'hermes': list(hermes), 'codex': [], 'group': group}
+        p['todo'] = todo or {'file': None, 'done': 0, 'open': 0, 'total': 0, 'pct': None,
+                             'first_open': None, 'items_truncated': False, 'items': []}
+        return p
+    alpha = proj('alpha', 'Work', {'file': '/tmp/alpha/docs/TODO.md', 'done': 0, 'open': 16,
+               'total': 16, 'pct': 0, 'first_open': 'open todo 0', 'items_truncated': False,
+               'items': items}, sessions)
+    v1 = {'generated_at': '2026-01-02T03:04:05+00:00', 'window_days': 7, 'errors': [],
+          'totals': {'projects': 3, 'hermes_sessions': 7, 'codex_sessions': 0, 'running': 0,
+                     'todo_done': 0, 'todo_total': 16},
+          'projects': [alpha, proj('beta', 'Work', hermes=sessions[:1]), proj('gamma', 'Solo')]}
+    v2 = json.loads(json.dumps(v1))
+    v2['generated_at'] = '2026-01-02T03:04:06+00:00'
+    v2['totals']['projects'] = 4
+    v2['projects'].append(proj('delta', 'Work'))
+    data = v1
+    html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
+    js = r'''
+    const assert = require('node:assert/strict'), html = require('node:fs').readFileSync(0);
+    let flipped = false;
+    const v1 = process.argv[3], v2 = process.argv[4];
+    const server = require('node:http').createServer((req, res) => {
+      res.setHeader('Connection', 'close');
+      if (req.url === '/flip'){ flipped = true; return res.writeHead(200).end('ok'); }
+      if (req.url === '/') return res.writeHead(200, {'Content-Type':'text/html; charset=utf-8'}).end(html);
+      if (req.url === '/status.json') return res.writeHead(200, {'Content-Type':'application/json'}).end(flipped ? v2 : v1);
+      if (req.url === '/api/overrides') return res.writeHead(200, {'Content-Type':'application/json'})
+        .end('{"pin":[],"group":{"alpha":"Work","beta":"Work","gamma":"Solo"}}');
+      res.writeHead(404).end();
+    });
+    server.listen(0, '127.0.0.1', async () => {
+      const chrome = require('node:child_process').spawn(process.argv[1], [
+        '--headless', '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
+        '--user-data-dir=' + process.argv[2], '--remote-debugging-pipe', '--window-size=1200,700',
+        'about:blank'], {stdio:['ignore','ignore','ignore','pipe','pipe']});
+      const timer = setTimeout(() => { console.error('CDP timeout'); process.exitCode = 1; chrome.kill(); server.close(); }, 15000);
+      let id = 0, buffer = '', sessionId;
+      const pending = new Map(), pageExceptions = [];
+      chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
+        const messages = (buffer + chunk).split('\0'); buffer = messages.pop();
+        for (const msg of messages){
+          const m = JSON.parse(msg);
+          if (m.method === 'Runtime.exceptionThrown'){
+            const d = m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text;
+            pageExceptions.push(d); console.error(d);
+          }
+          if (m.id) { pending.get(m.id)(m); pending.delete(m.id); }
+        }
+      });
+      async function call(method, params = {}){
+        const reply = new Promise(resolve => pending.set(++id, resolve));
+        chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + '\0');
+        const m = await reply; assert.ifError(m.error); return m.result;
+      }
+      async function evaluate(expression){
+        const r = await call('Runtime.evaluate', {expression, awaitPromise:true, returnByValue:true});
+        assert.ifError(r.exceptionDetails); return r.result.value;
+      }
+      async function clickExpr(expr){
+        const p = await evaluate(`(() => { const el = ${expr}; if (!el) return null; el.scrollIntoView({block:'center'}); const r = el.getBoundingClientRect(); return {x:r.x+r.width/2, y:r.y+r.height/2}; })()`);
+        assert.ok(p, 'no element for ' + expr);
+        for (const type of ['mousePressed', 'mouseReleased'])
+          await call('Input.dispatchMouseEvent', {type, x:p.x, y:p.y, button:'left', clickCount:1});
+      }
+      try {
+        const pages = (await call('Target.getTargets')).targetInfos.filter(t => t.type === 'page');
+        sessionId = (await call('Target.attachToTarget', {targetId: pages[0].targetId, flatten:true})).sessionId;
+        await call('Runtime.enable');
+        await call('Page.navigate', {url: 'http://127.0.0.1:' + server.address().port + '/'});
+        while (!await evaluate('typeof apiReady !== "undefined" && apiReady && !resyncBusy && !!S && canEdit()'))
+          await new Promise(r => setTimeout(r, 25));
+        await clickExpr('document.querySelector(".ghead[data-kind=\\"group\\"][data-group=\\"Solo\\"]")');
+        await new Promise(r => setTimeout(r, 100));
+        await clickExpr('document.querySelector(".tw .tile[data-key=\\"/tmp/alpha\\"]")');
+        await new Promise(r => setTimeout(r, 150));
+        await clickExpr('document.querySelector(".detail details[data-fold] summary")');
+        await new Promise(r => setTimeout(r, 100));
+        await clickExpr('document.getElementById("q")');
+        await call('Input.insertText', {text: 'al'});
+        await new Promise(r => setTimeout(r, 150));
+        await evaluate('(() => { const sel = document.getElementById("listFilter"); sel.value = "open"; sel.dispatchEvent(new Event("change")); return 1; })()');
+        await new Promise(r => setTimeout(r, 150));
+        const before = await evaluate(`(() => {
+          const tl = document.querySelector('.detail .todo-list');
+          tl.scrollTop = 60;
+          window.scrollTo(0, 140);
+          const fold = document.querySelector('.detail details[data-fold]');
+          return {expanded, y: window.scrollY, fold: fold ? fold.open : null,
+                  todoTop: tl.scrollTop, q: document.getElementById('q').value,
+                  lf: document.getElementById('listFilter').value,
+                  count: document.getElementById('count').textContent,
+                  gen: S.generated_at,
+                  collapsed: JSON.parse(window.localStorage.getItem(COLLAPSE_KEY) || '[]')};
+        })()`);
+        assert.equal(before.expanded, '/tmp/alpha');
+        assert.equal(before.fold, true, 'session fold should be open before poll');
+        assert.ok(before.y > 0, 'page should be scrolled: ' + before.y);
+        assert.ok(before.todoTop > 0, 'todo list should be scrolled: ' + before.todoTop);
+        assert.ok(before.collapsed.includes('group:' + [...'Solo'].map(c => c.charCodeAt(0).toString(16)).join('-')),
+          'Solo section collapse should be persisted: ' + JSON.stringify(before.collapsed));
+        assert.equal(before.count, '1 of 3 projects', before.count);
+        await evaluate('(() => { window.__to = []; const origTo = window.scrollTo;'
+          + ' window.scrollTo = function(...a){ window.__to.push(a); return origTo.apply(window, a); }; return 1; })()');
+        await evaluate('fetch("/flip").then(r => r.status)');
+        await evaluate('poll()');
+        const after = await evaluate(`(() => {
+          const tl = document.querySelector('.detail .todo-list');
+          const fold = document.querySelector('.detail details[data-fold]');
+          return {expanded, y: window.scrollY, fold: fold ? fold.open : null,
+                  todoTop: tl ? tl.scrollTop : null, q: document.getElementById('q').value,
+                  lf: document.getElementById('listFilter').value,
+                  count: document.getElementById('count').textContent,
+                  detail: !!document.querySelector('.detail[role="region"]'),
+                  gen: S.generated_at, hasDelta: model.projects.some(p => p.name === 'delta'),
+                  collapsed: JSON.parse(window.localStorage.getItem(COLLAPSE_KEY) || '[]'),
+                  to: window.__to,
+                  deltaTile: !!document.querySelector('.tw .tile[data-key="/tmp/delta"]')};
+        })()`);
+        assert.equal(after.gen, '2026-01-02T03:04:06+00:00', 'poll must have painted the new snapshot');
+        assert.equal(after.expanded, '/tmp/alpha');
+        assert.equal(after.detail, true);
+        assert.equal(after.fold, true, 'open <details> fold must survive the poll repaint');
+        assert.equal(after.todoTop, before.todoTop, 'todo-list scrollTop must survive');
+        assert.equal(after.y, before.y, 'window scroll must survive');
+        assert.ok(after.to.some(a => a[0] === 0 && a[1] === before.y),
+          'applyStatus must restore window scroll via scrollTo(0, y): ' + JSON.stringify(after.to));
+        assert.equal(after.q, 'al');
+        assert.equal(after.lf, 'open');
+        assert.equal(after.count, '1 of 4 projects', after.count);
+        assert.deepEqual(after.collapsed, before.collapsed, 'collapsed section state survives the poll');
+        assert.equal(after.hasDelta, true);
+        assert.equal(after.deltaTile, false, 'search filter still hides the new unrelated project');
+        await evaluate('(() => { const q = document.getElementById("q"); q.value = ""; q.dispatchEvent(new Event("input"));'
+          + ' const sel = document.getElementById("listFilter"); sel.value = "all"; sel.dispatchEvent(new Event("change")); return 1; })()');
+        const cleared = await evaluate(`({delta: !!document.querySelector('.tw .tile[data-key="/tmp/delta"]'),
+          solo: document.querySelector('.ghead[data-kind="group"][data-group="Solo"]').getAttribute('aria-expanded')})`);
+        assert.equal(cleared.delta, true, 'clearing the search shows the new project');
+        assert.equal(cleared.solo, 'false', 'the collapsed Solo section is still collapsed');
+        assert.equal(pageExceptions.length, 0, 'page exceptions: ' + pageExceptions.join(' | '));
+        sessionId = undefined;
+        assert.deepEqual((await (await call('Target.getTargets')).targetInfos).filter(t => t.type === 'page').map(t => t.targetId), [pages[0].targetId]);
+      } catch (e) { console.error(e); process.exitCode = 1; }
+      finally {
+        clearTimeout(timer); server.close();
+        await new Promise(res => { let done = false; const finish = () => { if (!done){ done = true; res(); } };
+          chrome.once('exit', finish); chrome.kill(); setTimeout(finish, 500); });
+      }
+    });'''
+    with tempfile.TemporaryDirectory(prefix='dashboard-poll-') as profile:
+        subprocess.run(['node', '-e', js, chrome, profile, json.dumps(v1), json.dumps(v2)],
+                       input=html, text=True, check=True, timeout=25)
+
+
 if __name__ == '__main__':
     suite = unittest.TestSuite(unittest.FunctionTestCase(f) for n, f in globals().items()
                                if n.startswith('test_') and callable(f))
