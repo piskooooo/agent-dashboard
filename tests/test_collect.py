@@ -3684,7 +3684,8 @@ const m0 = buildProjects(D);
 const solo = m0.projects.find(p => p.name === 'solo');
 const d = detailHtml(solo, m0.projects.map(p => p.group));
 out.saveBtn = d.includes('<button class="ebtn gsave" data-name="solo" data-key="/tmp/solo" data-action="group">Save</button>');
-out.input = d.includes('<input class="einput" data-name="solo" list="group-picker" placeholder="group…" value="">');
+out.input = d.includes('<input class="einput" data-name="solo" list="group-picker" placeholder="group…" title="Group name, or Parent/Child for a sub-group" value="">');
+out.hint = d.includes('<span class="ehint">sub-groups: type <b>Parent/Child</b></span>');
 out.picker = d.includes('<datalist id="group-picker">');
 out.options = d.match(/<option value="[^"]*"><\/option>/g) || [];
 const d2 = detailHtml(solo, ['A & "B"', 'X/Y']);
@@ -3722,7 +3723,7 @@ out.guarded = posts.length === 0;
 console.log(JSON.stringify(out));
 '''
     out = _run_template_node(html, body, data)
-    assert out['saveBtn'] and out['input'] and out['picker'], out
+    assert out['saveBtn'] and out['input'] and out['picker'] and out['hint'], out
     opts = [o.split('"')[1] for o in out['options']]
     assert opts == ['Solo', 'Work', 'Work/Alpha', 'Work/Alpha/Deep', 'Work/Beta'], opts
     assert out['escOpts']

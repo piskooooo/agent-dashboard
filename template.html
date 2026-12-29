@@ -71,7 +71,9 @@
   .tpin:hover{opacity:.9;background:var(--card-h);border-color:var(--line)}
   .tpin.on{opacity:1;background:rgba(62,207,178,.14);border-color:rgba(62,207,178,.45)}
   .ebtn.tpin:disabled{opacity:.18;cursor:default}
-  .cedit{display:flex;gap:8px;align-items:center;margin:8px 0 2px}
+  .cedit{display:flex;gap:8px;align-items:center;margin:8px 0 2px;flex-wrap:wrap}
+  .ehint{color:var(--faint);font-size:11px;line-height:1.3}
+  .ehint b{font-weight:600;color:var(--muted)}
   .ebtn{background:var(--card-h);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:4px 9px;font-size:11.5px;cursor:pointer}
   .ebtn:hover{border-color:#4c6fa8}
   .ebtn:disabled,.einput:disabled{opacity:.45;cursor:default}
@@ -841,8 +843,9 @@ function detailHtml(p, groupNames){
     </div>
     <div class="cedit">
       <button class="ebtn" data-name="${esc(p.name)}" data-key="${esc(keyOf(p))}" data-action="${typeof p.pin === 'number' && p.pin >= 0 ? 'unpin' : 'pin'}"${dis}>${typeof p.pin === 'number' && p.pin >= 0 ? 'Unpin' : 'Pin'}</button>
-      <input class="einput" data-name="${esc(p.name)}" list="group-picker" placeholder="group…" value="${esc(gval)}"${dis}>
+      <input class="einput" data-name="${esc(p.name)}" list="group-picker" placeholder="group…" title="Group name, or Parent/Child for a sub-group" value="${esc(gval)}"${dis}>
       <button class="ebtn gsave" data-name="${esc(p.name)}" data-key="${esc(keyOf(p))}" data-action="group"${dis}>Save</button>
+      <span class="ehint">sub-groups: type <b>Parent/Child</b></span>
       <datalist id="group-picker">${picker.map(o => `<option value="${esc(o)}"></option>`).join('')}</datalist>
     </div>${todoBlock}${sparkHtml(p)}${sessionInfo(p)}${todoList(td, JSON.stringify([keyOf(p), 'done']))}`;
 }
