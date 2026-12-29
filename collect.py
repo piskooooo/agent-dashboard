@@ -1017,6 +1017,210 @@ def load_sites(path: Path | None = None) -> dict:
     return {k: v for k, v in data.items() if isinstance(k, str) and valid_site_url(v)}
 
 
+# ---------- project overrides + history ----------
+
+PROJECTS_CFG_MAX_BYTES = 64 * 1024
+HISTORY_MAX_DAYS = 30
+HISTORY_KEEP_DAYS = 14
+
+
+def load_projects_cfg(path: Path | None = None) -> dict:
+    """Optional projects.json: {"hide": [...], "rename": {name: label}, "emoji": {name: emoji}}."""
+    if path is None:
+        path = Path(__file__).with_name('projects.json')
+    out = {'hide': set(), 'rename': {}, 'emoji': {}, 'group': {}}
+    try:
+        if path.stat().st_size > PROJECTS_CFG_MAX_BYTES:
+            return out
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, RecursionError):
+        return out
+    if not isinstance(data, dict):
+        return out
+    hide = data.get('hide')
+    if isinstance(hide, list):
+        out['hide'] = {h for h in hide if isinstance(h, str)}
+    for key in ('rename', 'emoji', 'group'):
+        m = data.get(key)
+        if isinstance(m, dict):
+            out[key] = {k: v for k, v in m.items() if isinstance(k, str) and isinstance(v, str) and v}
+    return out
+
+
+def history_path() -> Path:
+    return CACHE_DIR / 'history.json'
+
+
+def load_history(path: Path | None = None) -> dict:
+    path = path or history_path()
+    try:
+        if path.stat().st_size > 512 * 1024:
+            return {}
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) and isinstance(data.get('days'), dict) else {}
+
+
+def _history_locked(path: Path):
+    """Context manager: yields True after an exclusive flock, False if it cannot be taken."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def cm():
+        lock = path.with_name(path.name + '.lock')
+        fd = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+    return cm()
+
+
+_HISTORY_AVOID: list = []
+
+
+def _path_within(path: Path, root: Path) -> bool:
+    """Ancestry by file identity when both exist (handles case/normalisation aliases on
+    APFS and keeps distinct names distinct on case-sensitive volumes); otherwise an exact
+    NFC string compare on the realpaths."""
+    try:
+        a = os.path.realpath(str(path))
+        b = os.path.realpath(str(root))
+    except OSError:
+        return False
+    cur = Path(a)
+    rootp = Path(b)
+    while True:
+        try:
+            if cur.exists() and rootp.exists() and os.path.samefile(cur, rootp):
+                return True
+        except OSError:
+            pass
+        if cur == cur.parent:
+            break
+        cur = cur.parent
+    na = unicodedata.normalize('NFC', a).rstrip('/')
+    nb = unicodedata.normalize('NFC', b).rstrip('/')
+    return bool(nb) and (na == nb or na.startswith(nb + '/'))
+
+
+def record_history(status: dict, path: Path | None = None, hide=None) -> list:
+    """Append today's per-project summary to the history file (bounded, private, atomic)."""
+    path = path or history_path()
+    hide = set(hide or ())
+    served = [Path(x) for x in os.environ.get('AGENT_DASHBOARD_SERVED_DIRS', '').split(os.pathsep) if x]
+    one = os.environ.get('AGENT_DASHBOARD_SERVED_DIR')
+    if one:
+        served.append(Path(one))
+    # never write history into a source tree or a served output directory. Check the actual
+    # slot (symlinks are refused) and its lock/temp neighbours, not just the resolved target.
+    for slot in (path, path.with_name(path.name + '.lock')):
+        try:
+            if slot.is_symlink():
+                return []
+        except OSError:
+            return []
+    for b in list((HERMES_HOME, CODEX_HOME, DOCS_DIR)) + list(_HISTORY_AVOID) + served:
+        if _path_within(path, b) or _path_within(b, path):
+            return []
+    with _history_locked(path) as got:
+        if not got:
+            return []  # couldn't lock: skip rather than race an unlocked write
+        return _record_history_locked(status, path, hide)
+
+
+def _record_history_locked(status: dict, path: Path, hide: set) -> list:
+    hist = load_history(path)
+    days = hist.setdefault('days', {})
+    day = (status.get('generated_at') or '')[:10] or time.strftime('%Y-%m-%d', time.gmtime())
+    days[day] = {
+        'sessions': status['totals'].get('hermes_sessions', 0) + status['totals'].get('codex_sessions', 0),
+        'todo_done': status['totals'].get('todo_done', 0),
+        'todo_total': status['totals'].get('todo_total', 0),
+        'projects': {str(p.get('path') or p['name']): {
+            'sessions': (p.get('hermes_total') or 0) + (p.get('codex_total') or 0),
+            'done': (p.get('todo') or {}).get('done', 0),
+            'total': (p.get('todo') or {}).get('total', 0),
+            'pct': (p.get('todo') or {}).get('pct')} for p in status['projects']},
+    }
+    # hidden projects never leak through history rows (drop them from every retained day)
+    bad = set()
+    for k, d in days.items():
+        proj = d.get('projects')
+        if not isinstance(proj, dict):
+            continue
+        for key in list(proj):
+            base = Path(key).name if ('/' in key) else key
+            if base in hide:
+                v = proj.pop(key)
+                if isinstance(v, dict):
+                    n = v.get('sessions', 0)
+                    if isinstance(n, (int, float)):
+                        d['sessions'] = max(0, int(d.get('sessions', 0)) - int(n))
+                    dd, dt = v.get('done'), v.get('total')
+                    if isinstance(dd, (int, float)) and isinstance(dt, (int, float)):
+                        if 'todo_done' in d: d['todo_done'] = max(0, int(d.get('todo_done', 0)) - int(dd))
+                        if 'todo_total' in d: d['todo_total'] = max(0, int(d.get('todo_total', 0)) - int(dt))
+                    elif 'todo_done' in d or 'todo_total' in d:
+                        # legacy row without per-project todo counts: aggregates can't be corrected
+                        bad.add(k)
+    for k in bad:
+        days.pop(k, None)
+    # calendar bound
+    try:
+        today = datetime.strptime(day[:10], '%Y-%m-%d').date()
+    except ValueError:
+        today = datetime.now(timezone.utc).date()
+    for k in list(days):
+        try:
+            if (today - datetime.strptime(k[:10], '%Y-%m-%d').date()).days > HISTORY_MAX_DAYS:
+                days.pop(k, None)
+        except ValueError:
+            days.pop(k, None)
+    # byte bound: drop oldest rows until the file fits (even a single oversized row is dropped)
+    encoded = json.dumps(hist, separators=(',', ':')).encode('utf-8')
+    while len(encoded) > 200 * 1024 and days:
+        days.pop(min(days))
+        encoded = json.dumps(hist, separators=(',', ':')).encode('utf-8') if days else b'{"days":{}}'
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f'{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp')
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, 'wb') as fh:
+                fh.write(encoded)
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        pass
+    recent = sorted(days)[-HISTORY_KEEP_DAYS:]
+    return [{'date': d, 'sessions': days[d].get('sessions', 0),
+             'todo_done': days[d].get('todo_done', 0), 'todo_total': days[d].get('todo_total', 0),
+             'projects': days[d].get('projects', {})} for d in recent]
+
+
 # ---------- assembly ----------
 
 def iso(ts) -> str | None:
@@ -1139,22 +1343,38 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
         b["hermes"] = b["hermes"][:12]
         b["codex"] = b["codex"][:12]
 
+    cfg = load_projects_cfg()
+    if cfg['hide']:
+        for k in [k for k, b in projects.items() if b['name'] in cfg['hide']]:
+            projects.pop(k, None)
     plist = sorted(projects.values(), key=lambda b: -ts_value(b["last_at"]))
+    for b in plist:
+        if b['name'] in cfg['rename']:
+            b['label'] = cfg['rename'][b['name']]
+        if b['name'] in cfg['emoji']:
+            b['emoji'] = cfg['emoji'][b['name']]
+        if b['name'] in cfg['group']:
+            b['group'] = cfg['group'][b['name']]
     totals = {
         "projects": len(plist),
-        "hermes_sessions": len(hermes),
-        "codex_sessions": len(codex),
+        "hermes_sessions": sum(b.get("hermes_total", 0) for b in plist),
+        "codex_sessions": sum(b.get("codex_total", 0) for b in plist),
         "running": sum(b["running"] for b in plist),
         "todo_done": sum(b["todo"]["done"] for b in plist),
         "todo_total": sum(b["todo"]["total"] for b in plist),
     }
-    return {
+    status = {
         "generated_at": iso(now),
         "errors": errors,
         "window_days": days,
         "totals": totals,
         "projects": plist,
     }
+    try:
+        status["history"] = record_history(status, hide=cfg["hide"])
+    except Exception:
+        status["history"] = []
+    return status
 
 
 def render_html(status: dict, tpl: str) -> str:
@@ -1223,6 +1443,7 @@ def main(argv=None) -> int:
                     continue
                 if stat.S_ISLNK(info.st_mode) or info.st_nlink > 1:
                     ap.error(f'Refusing linked output: {out_dir / name}')
+            _HISTORY_AVOID[:] = [out_dir]
             status = build_status(days=args.days)
             verify()
             try:

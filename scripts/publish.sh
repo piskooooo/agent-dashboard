@@ -10,11 +10,11 @@ trap 'rm -rf "$STAGE"' EXIT
 
 cp "$REPO/template.html" "$STAGE/template.html"
 cd "$REPO"
-python3 collect.py --days "${DAYS:-7}" --out-dir "$STAGE" >/dev/null
+mkdir -p "$DEST"
+AGENT_DASHBOARD_SERVED_DIR="$DEST" python3 collect.py --days "${DAYS:-7}" --out-dir "$STAGE" >/dev/null
 test -s "$STAGE/status.json"
 test -s "$STAGE/dashboard.html"
 
-mkdir -p "$DEST"
 for f in status.json dashboard.html; do
   cp "$STAGE/$f" "$DEST/.$f.$$.tmp"
   mv -f "$DEST/.$f.$$.tmp" "$DEST/$f"

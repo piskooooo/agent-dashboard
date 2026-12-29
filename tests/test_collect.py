@@ -997,6 +997,10 @@ def test_template():
     const scratch = {tile: scratchTileHtml(sp,{running:0}), detail: scratchDetailHtml(sp,{running:0})};
     const bad=[Object.assign({}, sp[0], {icon:{}})];
     scratch.bad = scratchDetailHtml(bad,{running:0});
+    histData=[{date:'2026-01-01',projects:{'alpha <zz>':{sessions:3,pct:50}}},{date:'2026-01-02',projects:{'alpha <zz>':{sessions:1,pct:50}}}];
+    scratch.spark = sparkHtml({name:'alpha <zz>'});
+    scratch.emojiOverride = emojiFor({name:'x', emoji:'🦄'});
+    scratch.label = displayName({name:'x', label:'Renamed'});
     scratch.capped = todoList({file:'/tmp/x/docs/TODO.md', done:2, open:1, total:3, pct:66,
       first_open:'deep open item', items_truncated:true,
       items:[{done:true,text:'closed one'},{done:true,text:'closed two'}]});
@@ -1025,6 +1029,8 @@ def test_template():
     assert '<span class="sico emo"' in scratch['detail']
     assert '<span class="sico emo"' in scratch['bad'] and '<img class="sico"' not in scratch['bad']
     assert 'deep open item' in scratch['capped']
+    assert 'sbar' in scratch['spark'] and 'alpha <zz>' not in scratch['spark']
+    assert scratch['emojiOverride'] == '🦄' and scratch['label'] == 'Renamed'
     assert 'class="cico"' in det['alpha <zz>'] and 'class="cico"' not in det['beta']
     assert '<a class="crepo" href="https://github.com/piskooooo/alpha" target="_blank" rel="noopener">' in det['alpha <zz>']
     assert 'crepo' not in det['beta'] and 'github.com' not in det['beta']
@@ -1112,6 +1118,58 @@ def test_load_repo_url_rejects_oversized_config():
         (repo / '.git' / 'config').write_text(
             (repo / '.git' / 'config').read_text() + '#\n' * (260 * 1024))
         assert collect.load_repo_url(repo) is None
+
+
+def test_projects_cfg_overrides():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = Path(d) / 'projects.json'
+        cfg.write_text(json.dumps({'hide': ['candidate', 5], 'rename': {'homebase-crm': 'HomeBase'},
+                                   'emoji': {'agent-dashboard': '🤖'}, 'group': {'homebase-crm': 'Fat Cat'}}))
+        out = collect.load_projects_cfg(cfg)
+        assert out['hide'] == {'candidate'}
+        assert out['rename'] == {'homebase-crm': 'HomeBase'}
+        assert out['emoji'] == {'agent-dashboard': '🤖'}
+        assert out['group'] == {'homebase-crm': 'Fat Cat'}
+        assert collect.load_projects_cfg(Path(d) / 'missing.json')['hide'] == set()
+
+
+def test_record_history_appends_and_bounds():
+    with tempfile.TemporaryDirectory() as d:
+        hp = Path(d) / 'history.json'
+        st = {'generated_at': '2026-12-29T00:00:00+00:00',
+              'totals': {'hermes_sessions': 2, 'codex_sessions': 1, 'todo_done': 3, 'todo_total': 4},
+              'projects': [{'name': 'a', 'hermes_total': 2, 'codex_total': 1, 'todo': {'pct': 75}}]}
+        out = collect.record_history(st, hp)
+        assert len(out) == 1 and out[0]['date'] == '2026-12-29' and out[0]['sessions'] == 3
+        assert out[0]['projects']['a'] == {'sessions': 3, 'done': 0, 'total': 0, 'pct': 75}
+        st2 = dict(st, generated_at='2026-12-30T00:00:00+00:00')
+        out2 = collect.record_history(st2, hp)
+        assert [d['date'] for d in out2] == ['2026-12-29', '2026-12-30']
+
+
+def test_record_history_hides_and_keys_by_path():
+    with tempfile.TemporaryDirectory() as d:
+        hp = Path(d) / 'history.json'
+        st = {'generated_at': '2026-12-29T00:00:00+00:00',
+              'totals': {'hermes_sessions': 2, 'codex_sessions': 1, 'todo_done': 1, 'todo_total': 2},
+              'projects': [{'name': 'candidate', 'path': '/x/candidate', 'hermes_total': 2, 'codex_total': 1,
+                            'todo': {'pct': 50}}]}
+        collect.record_history(st, hp)
+        out = collect.record_history(st, hp, hide={'candidate'})
+        assert out[0]['projects'] == {} and out[0]['sessions'] == 0
+
+
+def test_record_history_drops_legacy_row_when_hidden_counts_unknown():
+    with tempfile.TemporaryDirectory() as d:
+        hp = Path(d) / 'history.json'
+        hp.write_text(json.dumps({'days': {'2026-12-28': {
+            'sessions': 10, 'todo_done': 5, 'todo_total': 7,
+            'projects': {'/x/candidate': {'sessions': 1, 'pct': 50}}}}}))
+        st = {'generated_at': '2026-12-29T00:00:00+00:00',
+              'totals': {'hermes_sessions': 0, 'codex_sessions': 0, 'todo_done': 0, 'todo_total': 0},
+              'projects': []}
+        out = collect.record_history(st, hp, hide={'candidate'})
+        assert [d['date'] for d in out] == ['2026-12-29']
 
 
 def test_load_sites_reads_sites_json():

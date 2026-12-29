@@ -62,6 +62,9 @@
   .tile .tart .ico.emo{font-size:46px;line-height:1;display:inline-flex;align-items:center;justify-content:center;background:transparent}
   .tile .tfoot{display:flex;align-items:center;justify-content:space-between;width:100%;gap:6px;padding:0 2px;min-height:12px}
   .tile .tstat.pct{color:var(--hermes)}
+  .ghead{grid-column:1/-1;color:var(--muted);font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;margin-top:8px}
+  .spark{display:flex;align-items:flex-end;gap:3px;height:22px;padding:2px 0}
+  .sbar{display:block;width:7px;border-radius:2px;background:var(--bar)}
   .tile .tstat{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums;
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:auto}
   .tile .dot{width:10px;height:10px;border-radius:99px;background:#3a4353;flex:none;margin-left:auto}
@@ -181,6 +184,9 @@
       <option value="all">All</option>
       <option value="has">Has list</option>
       <option value="none">No list</option>
+      <option value="open">Has open TODOs</option>
+      <option value="running">Running</option>
+      <option value="attention">Needs attention</option>
     </select>
     <span class="count" id="count"></span>
   </div>
@@ -257,7 +263,7 @@ function siteUrl(p){
 function iconTag(p, cls){
   const src = iconOf(p);
   if (src) return `<img class="${cls}" src="${esc(src)}" alt="" data-emoji="${esc(emojiFor(p))}" loading="lazy">`;
-  return `<span class="${cls} emo" aria-hidden="true">${emojiFor(p)}</span>`;
+  return `<span class="${cls} emo" aria-hidden="true">${esc(emojiFor(p))}</span>`;
 }
 // A logo that fails to decode falls back to the same deterministic emoji.
 document.addEventListener('error', ev => {
@@ -269,7 +275,22 @@ document.addEventListener('error', ev => {
   s.textContent = img.dataset.emoji;
   if (img.parentNode) img.parentNode.replaceChild(s, img);
 }, true);
+function emojiOverride(v){
+  if (typeof v !== 'string' || !v.trim()) return '';
+  const s = v.trim();
+  try {
+    if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+      const it = new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(s)[Symbol.iterator]();
+      const a = it.next();
+      if (a.done) return '';
+      const b = it.next();
+      return a.value.segment + (b.done ? '' : b.value.segment);
+    }
+  } catch (e) { /* fall through */ }
+  return Array.from(s).slice(0, 2).join('');
+}
 function emojiFor(p){
+  if (p && typeof p.emoji === 'string' && p.emoji.trim()) return emojiOverride(p.emoji);
   const name = String((p && (p.name || p.path)) || '');
   for (const [re, e] of EMOJI_KEYWORDS) if (re.test(name)) return e;
   let h = 0;
@@ -288,6 +309,7 @@ function ago(ts){
   return Math.round(d/86400) + 'd ago';
 }
 function displayName(p){
+  if (p && p.label) return p.label;
   if (p.name === '(no project)') return 'No project';
   if ((p.path || '').includes('/Documents/Codex/')) return 'Codex scratch ' + p.name;
   return p.name;
@@ -332,11 +354,18 @@ function matchesTerm(p, term){
 // header
 let model;
 
+function staleNote(S){
+  const gen = S && S.generated_at ? new Date(S.generated_at) : null;
+  if (!gen || isNaN(gen)) return '';
+  const age = (Date.now() - gen.getTime()) / 1000;
+  if (age <= 300) return '';
+  return age < 3600 ? ' · ⚠ stale ' + Math.round(age / 60) + 'm' : ' · ⚠ stale ' + Math.round(age / 3600) + 'h';
+}
 function buildHeader(S, T){
   const gen = S.generated_at ? new Date(S.generated_at) : null;
   const sub =
     (gen && !isNaN(gen) ? 'updated ' + gen.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'}) + ' · ' : '') +
-    'last ' + S.window_days + ' days';
+    'last ' + S.window_days + ' days' + staleNote(S);
   const todoPct = T.todo_total ? Math.round(100*(T.todo_done ?? 0)/T.todo_total) : null;
   const chips = `
     <span class="chip"><b>${T.projects ?? 0}</b> projects</span>
@@ -504,6 +533,25 @@ function sessionInfo(p, seq = {value:0}){
   return blocks.join('');
 }
 
+let histData = [], pendingHist = null;
+function cleanHistory(h){
+  if (!Array.isArray(h)) return [];
+  return h.filter(d => d && typeof d === 'object' && typeof d.date === 'string' && d.projects && typeof d.projects === 'object');
+}
+function sparkHtml(p){
+  const hist = pendingHist || histData;
+  if (hist.length < 2) return '';
+  const vals = hist.map(d => {
+    const proj = (d && d.projects && typeof d.projects === 'object') ? d.projects : {};
+    const e = proj[p.path] || proj[p.name];
+    const n = (e && typeof e.sessions === 'number' && Number.isFinite(e.sessions)) ? e.sessions : 0;
+    return {d: String((d && d.date) || ''), n: n};
+  });
+  const max = Math.max(1, ...vals.map(v => v.n));
+  return `<div class="block"><div class="blocklabel">Activity · last ${vals.length} days</div>
+    <div class="spark">${vals.map(v => `<span class="sbar" title="${esc(v.d + ': ' + v.n + ' session' + (v.n === 1 ? '' : 's'))}" style="height:${Math.max(2, Math.round(18 * v.n / max))}px"></span>`).join('')}</div></div>`;
+}
+
 function detailHtml(p){
   const td = p.todo || {};
   const hasList = td.file && td.pct != null;
@@ -524,7 +572,7 @@ function detailHtml(p){
         ${hasList ? `<div class="v pct">${td.pct}<small>%</small></div>` : ''}
         <div class="k">${p.running ? '<span style="color:var(--run)">running</span>' : p.last_at ? 'last ' + esc(ago(p.last_at)) : ''}</div>
       </div>
-    </div>${todoBlock}${sessionInfo(p)}${todoList(td)}`;
+    </div>${todoBlock}${sparkHtml(p)}${sessionInfo(p)}${todoList(td)}`;
 }
 
 function scratchDetailHtml(scratchProjects, scratchTile){
@@ -536,7 +584,7 @@ function scratchDetailHtml(scratchProjects, scratchTile){
         <span class="scratch-path" title="${esc(p.path)}">${esc(pathTail(p.path))}</span>
         ${p.running ? '<span class="st running">running</span>' : ''}
       </div>
-      ${sessionInfo(p, seq)}
+      ${sparkHtml(p)}${sessionInfo(p, seq)}
     </div>`).join('');
   return `<div class="chead">
       <div style="min-width:0">
@@ -583,7 +631,16 @@ let openSid = null;
 function buildGrid({projects, scratchProjects: allScratch}){
   const term = (q.value || '').trim().toLowerCase();
   const lf = listFilter.value;
-  const passList = p => lf === 'all' || (lf === 'has' ? hasTodoList(p) : !hasTodoList(p));
+  const passList = p => {
+    const t = p.todo || {};
+    if (lf === 'all') return true;
+    if (lf === 'has') return hasTodoList(p);
+    if (lf === 'none') return !hasTodoList(p);
+    if (lf === 'open') return (t.open || 0) > 0;
+    if (lf === 'running') return (p.running || 0) > 0;
+    if (lf === 'attention') return (t.open || 0) > 0 && (!p.last_at || (Date.now() - new Date(p.last_at).getTime()) > 3 * 86400000);
+    return true;
+  };
   let list = projects.filter(p => matchesTerm(p, term) && passList(p));
   const by = sortSel.value;
   const last = p => new Date(p.last_at || 0).getTime() || 0;
@@ -596,7 +653,13 @@ function buildGrid({projects, scratchProjects: allScratch}){
     return pa - pb;
   });
   let html = '';
+  let lastGroup = null;
   for (const p of list){
+    const grp = p.group || '';
+    if (grp !== lastGroup){
+      if (grp) html += `<div class="ghead">${esc(grp)}</div>`;
+      lastGroup = grp;
+    }
     html += tileHtml(p);
     if (expanded === keyOf(p)) html += `<div class="detail ${p.running ? 'run' : ''}" role="region" aria-label="${esc(displayName(p))} details">${detailHtml(p)}</div>`;
   }
@@ -673,10 +736,17 @@ function applyStatus(status){
   const folds = new Set(Array.from(grid.querySelectorAll('.detail details[open]'), d => d.dataset.fold));
   const top = grid.querySelector('.detail .todo-list')?.scrollTop;
   const next = buildProjects(status);
+  pendingHist = cleanHistory(status.history);   // prospective history for this render only
   const running = status.totals?.running ?? next.allProjects.reduce((n,p) => n + p.running, 0);
   const header = buildHeader(status, {...status.totals, running});
   const runline = buildRunline(next.allProjects, running);
-  const view = buildGrid(next);
+  let view;
+  try {
+    view = buildGrid(next);
+  } catch (e) {
+    pendingHist = null;   // rejected snapshot must not influence later renders
+    throw e;
+  }
 
   document.getElementById('sub').textContent = header.sub;
   document.getElementById('chips').innerHTML = header.chips;
@@ -684,7 +754,13 @@ function applyStatus(status){
   errors.hidden = !header.errors;
   errors.innerHTML = header.errors;
   document.getElementById('runline').innerHTML = runline;
-  publishGrid(view, folds);
+  try {
+    publishGrid(view, folds);
+  } catch (e) {
+    pendingHist = null;   // a failed publication must not leave the rejected history active
+    throw e;
+  }
+  histData = pendingHist; pendingHist = null;
   S = status; T = S.totals || {}; model = next;
   const list = grid.querySelector('.detail .todo-list');
   if (list && top != null) list.scrollTop = top;
@@ -698,12 +774,14 @@ applyStatus(JSON.parse(document.getElementById('status-data').textContent));
 // in place (expanded tile, scroll, filter and sort all survive). On file://
 // fetch is blocked, so the page just keeps the snapshot it was rendered with.
 async function poll(){
+  // Staleness is derived from the last accepted snapshot, before any network wait.
+  if (S) document.getElementById('sub').textContent = buildHeader(S, S.totals || {}).sub;
   try {
     // Sibling status.json, resolved relative to the page. Works at any served path root.
     const r = await fetch('status.json', {cache: 'no-store'});
-    if (!r.ok) return;
-    applyStatus(await r.json());
+    if (r.ok) applyStatus(await r.json());
   } catch (e) { /* static view */ }
+  if (S) document.getElementById('sub').textContent = buildHeader(S, S.totals || {}).sub;
 }
 setInterval(poll, 15000);
 </script>

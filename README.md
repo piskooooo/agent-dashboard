@@ -106,6 +106,24 @@ installs it); without git the links are simply omitted.
 next to the GitHub one. Entries must be `https://` URLs; a missing file simply
 means no website links.
 
+## Project overrides and history
+
+`projects.json` (repo root, optional) overrides how projects appear:
+
+```json
+{ "hide": ["candidate"], "rename": {"homebase-crm": "HomeBase"},
+  "emoji": {"agent-dashboard": "🤖"}, "group": {"homebase-crm": "Fat Cat Finance"} }
+```
+
+`group` adds a section heading in the grid. The collector also keeps a small
+history file in its cache dir (`$AGENT_DASHBOARD_CACHE_DIR/history.json`, default
+`~/Library/Caches/agent-dashboard/history.json`) with one row per day (sessions,
+todo totals, per-project counts keyed by path) so the expanded detail can draw a
+14-day activity sparkline.
+
+The header turns `⚠ stale` when the snapshot is older than 5 minutes; the toolbar filter has
+`Has open TODOs`, `Running` and `Needs attention` (open TODOs, no session in 3 days).
+
 ## Progress bar
 
 Add `docs/TODO.md` to any repo under `~/Documents`:
