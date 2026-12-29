@@ -22,4 +22,5 @@
 - [ ] Make the Pinned section and each group section collapsible (persist open/closed state)
 - [ ] Tighten layout: cut the tile dead space and the large empty margins/space around and
       below the grid so more projects fit on screen
-- [ ] Parked: launch Hermes/Codex from a cart (a browser page cannot reach the CLIs; see README)
+- [ ] Sub-groups: nested group paths in the group field ("Parent/Child") rendered as nested
+      collapsible sections

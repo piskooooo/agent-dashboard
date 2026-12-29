@@ -52,9 +52,6 @@ This repo's own task list is `docs/TODO.md` — one checkbox per item, kept prun
   `/mnt/user/Projects/agent-dashboard-config`, which the collector reads via
   `AGENT_DASHBOARD_OVERRIDES` and prefers over `projects.json` for pin/group.
   `docker-compose.yml` is the local/dev variant only (static).
-- **No launching chats from the page.** A browser cannot reach the Hermes/Codex
-  CLIs, and `hermes desktop` on another machine opens that machine's own Hermes.
-  The page stays a read-only view; chats start in the desktop apps.
 
 ## Run
 
