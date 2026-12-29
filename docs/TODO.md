@@ -15,4 +15,11 @@
 - [x] Swap the NAS container to serve.py + rw /cfg mount, publish, verify
 - [ ] Add browser-level regression tests for the template (fold/scroll preservation, filters
       remain; Chrome CDP hold/refusal and Pin/Group flows are already covered)
+- [ ] Pin button directly on each tile/icon (always visible, click pins/unpins without
+      expanding; tile stays clickable to expand; no right-click context menu)
+- [ ] Group field: explicit Save button while typing, plus a picker of existing group names
+- [ ] Clear visual separation between grouped sections and ungrouped projects
+- [ ] Make the Pinned section and each group section collapsible (persist open/closed state)
+- [ ] Tighten layout: cut the tile dead space and the large empty margins/space around and
+      below the grid so more projects fit on screen
 - [ ] Parked: launch Hermes/Codex from a cart (a browser page cannot reach the CLIs; see README)
