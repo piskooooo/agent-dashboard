@@ -71,9 +71,12 @@ The session data lives only on the Mac (`~/.hermes/state.db`,
    `/Volumes/Projects/agent-dashboard-data` (`/mnt/user/Projects/agent-dashboard-data`
    on the NAS). A Hermes cron job (`agent-dashboard-publish`, every 2 min, no
    model) runs it: `hermes cron list` shows it.
-2. Unraid: container `agent-dashboard` (`python:3.12-slim`,
-   `python3 -m http.server 8787 --directory /data`) serves that share read-only
-   on host port 8787. Template: `/boot/config/plugins/dockerMan/templates-user/my-agent-dashboard.xml`.
+2. Unraid: container `agent-dashboard` (`python:3.12-slim`) — intended deployment once the
+   sidecar swap lands: runs `python3 /data/serve.py --data /data --cfg /cfg/overrides.json`,
+   with `/data` (read-only) as `/mnt/user/Projects/agent-dashboard-data` and `/cfg`
+   (read-write) as `/mnt/user/Projects/agent-dashboard-config`. The live container still runs
+   `python3 -m http.server 8787 --directory /data` on the read-only mount until then.
+   Template: `/boot/config/plugins/dockerMan/templates-user/my-agent-dashboard.xml`.
 
 Open `http://<nas>:8787/dashboard.html`. The page still re-reads `status.json`
 every 15 s, so it updates within two minutes of the last publish.
@@ -115,6 +118,17 @@ means no website links.
   "emoji": {"agent-dashboard": "🤖"}, "group": {"homebase-crm": "Fat Cat Finance"},
   "pin": ["homebase-crm", "fatcat.finance"] }
 ```
+
+In the page, open a project and use **Pin** and the **group** field — those call
+`/api/overrides` (served by `serve.py`), which writes `overrides.json` in the container's `/cfg`
+mount (`/mnt/user/Projects/agent-dashboard-config`); the collector reads it on the next publish
+and it takes precedence over `projects.json` for pin and group. When the file is absent the
+collector seeds it from `projects.json` pin/group after checking the same limits; if the
+legacy values are invalid (or `projects.json` itself is unreadable) no sidecar is created,
+`status.json` carries `overrides_state`, and `/api/overrides` refuses edits (409) until a
+publish settles the migration — a missing sidecar is only editable when the published state
+is a verified `empty`. The controls stay disabled until a valid `/api/overrides` response has
+been applied, so the static/local copy stays read-only.
 
 `group` adds a section heading in the grid (groups sort alphabetically, ungrouped last).
 `pin` puts the listed projects first, in that order, with a 📌 marker (under a `Pinned`

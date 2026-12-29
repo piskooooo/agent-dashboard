@@ -984,7 +984,7 @@ def test_template():
     const document = {getElementById:id => nodes[id] ??= el(id), addEventListener(){}};
     document.getElementById('listFilter').value = 'all';
     document.getElementById('sort').value = 'recent';
-    const window = {scrollY:0, scrollTo(){}};
+    const window = {scrollY:0, scrollTo(){}, addEventListener(){}};
     const location = {pathname:'/'};
     const setInterval = () => 0;
     const fetch = () => Promise.reject(new Error('no network'));''' + script + '''
@@ -1027,6 +1027,7 @@ def test_template():
     assert 'class="pin"' in g2 and '>Pinned<' in g2 and '>Alpha<' in g2
     assert g2.index('>Pinned<') < g2.index('>Alpha<')
     assert 'v pct' in det['alpha <zz>']
+    assert 'class="ebtn"' in det['alpha <zz>'] and 'class="einput"' in det['alpha <zz>']
     assert '<img class="ico" src="data:image/svg+xml;base64,PHN2Zy8+"' in tile['/tmp/alpha']
     assert 'class="ico"' not in tile['/tmp/beta']
     assert '<span class="ico emo"' in tile['/tmp/beta'] and 'class="cico emo"' in det['beta']
@@ -1129,7 +1130,7 @@ def test_load_repo_url_rejects_oversized_config():
 def test_projects_cfg_pin_order_and_groups():
     with tempfile.TemporaryDirectory() as d:
         cfg = Path(d) / 'projects.json'
-        cfg.write_text(json.dumps({'pin': ['b', 'a', 3], 'group': {'a': 'G'}}))
+        cfg.write_text(json.dumps({'pin': ['b', 'a'], 'group': {'a': 'G'}}))
         out = collect.load_projects_cfg(cfg)
         assert out['pin'] == ['b', 'a']
         assert out['group'] == {'a': 'G'}
@@ -1185,6 +1186,1496 @@ def test_record_history_drops_legacy_row_when_hidden_counts_unknown():
               'projects': []}
         out = collect.record_history(st, hp, hide={'candidate'})
         assert [d['date'] for d in out] == ['2026-12-29']
+
+
+def test_serve_pin_group_validation():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('ad_serve', str(Path(__file__).resolve().parents[1] / 'serve.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    cfg, err = mod.clean({'pin': ['a'], 'group': {'a': 'G', 'b': ''}})
+    assert err is None and cfg == {'pin': ['a'], 'group': {'a': 'G'}}
+    assert mod.clean({'evil': 1})[1]
+    assert mod.clean({'pin': 'x'})[1]
+    assert mod.clean({'group': {'a': 5}})[1]
+
+
+def test_serve_field_actions_overflow_and_unreadable():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('ad_serve', str(Path(__file__).resolve().parents[1] / 'serve.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.clean({'pin': ['\ud800']})[1]
+    assert mod.clean({'group': {'a': '\ud800'}})[1]
+    # canonical size check counts an own '__proto__' group key like the browser does
+    bigcfg = {'pin': [], 'group': {'__proto__': 'a' * 200}}
+    i = 0
+    while len(json.dumps(bigcfg, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) <= mod.MAX_BYTES:
+        bigcfg['group']['k%d' % i] = 'b' * 200
+        i += 1
+    assert mod.clean(bigcfg)[1] == 'config too large'
+    del bigcfg['group']['k%d' % (i - 1)]
+    assert mod.clean(bigcfg)[1] is None
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / 'overrides.json'
+        data_dir = Path(d) / 'data'
+        data_dir.mkdir()
+        status = data_dir / 'status.json'
+        status.write_text(json.dumps({'overrides_state': 'empty'}))
+        assert mod.read_cfg(p) == ({'pin': [], 'group': {}}, 'missing')
+        assert not mod.creation_allowed(None)
+        assert mod.creation_allowed(str(data_dir))
+        code, payload = mod.handle_action(p, {'action': 'pin', 'name': 'a'}, str(data_dir))
+        assert code == 200 and payload == {'pin': ['a'], 'group': {}}
+        code, payload = mod.handle_action(p, {'action': 'group', 'name': 'a', 'value': 'G'})
+        assert code == 200 and payload == {'pin': ['a'], 'group': {'a': 'G'}}
+        code, payload = mod.handle_action(p, {'action': 'unpin', 'name': 'a'})
+        assert code == 200 and payload == {'pin': [], 'group': {'a': 'G'}}
+        # at 500 pins a new pin is refused (400) and the existing pins are not evicted
+        full = {'pin': ['p%d' % i for i in range(500)], 'group': {}}
+        p.write_text(json.dumps(full))
+        code, payload = mod.handle_action(p, {'action': 'pin', 'name': 'new'})
+        assert code == 400 and 'limit' in payload['error']
+        assert json.loads(p.read_text()) == full
+        code, payload = mod.handle_action(p, {'action': 'pin', 'name': 'p0'})
+        assert code == 200 and len(payload['pin']) == 500 and payload['pin'][-1] == 'p0'
+        # an existing invalid file is never replaced by an edit
+        p.write_text('{not json')
+        assert mod.read_cfg(p) == (None, 'unreadable')
+        code, payload = mod.handle_action(p, {'action': 'pin', 'name': 'z'})
+        assert code == 500 and payload['error'] and p.read_text() == '{not json'
+        p.write_text(json.dumps({'pin': ['a'], 'extra': 1}))
+        assert mod.read_cfg(p) == (None, 'unreadable')
+        code, payload = mod.handle_action(p, {'action': 'pin', 'name': 'z'})
+        assert code == 500 and json.loads(p.read_text()) == {'pin': ['a'], 'extra': 1}
+        # a raw file over 64 KiB is rejected even when it parses as valid JSON
+        p.write_text(json.dumps({'pin': ['a']}) + ' ' * (mod.MAX_BYTES + 1))
+        assert mod.read_cfg(p) == (None, 'unreadable')
+        p.unlink()
+        # a dangling symlink is not "missing": it is refused and never replaced
+        link = Path(d) / 'link.json'
+        link.symlink_to(Path(d) / 'nowhere.json')
+        assert mod.read_cfg(link) == (None, 'unreadable')
+        code, payload = mod.handle_action(link, {'action': 'pin', 'name': 'a'})
+        assert code == 500 and os.path.islink(link)
+        # legacy pin/group exists but could not be validated/seeded: refuse edits until a
+        # publish establishes authoritative state; only a verified 'empty' allows creation
+        cold = Path(d) / 'cfg2' / 'overrides.json'
+        cold.parent.mkdir()
+        status.write_text(json.dumps({'overrides_state': 'seed_failed'}))
+        assert not mod.creation_allowed(str(data_dir))
+        code, payload = mod.handle_action(cold, {'action': 'group', 'name': 'x', 'value': 'G'}, str(data_dir))
+        assert code == 409 and not cold.exists()
+        for state in ('ok', 'seeded', 'invalid', 'seed_failed', 'legacy_invalid', 'legacy_unmigrated', 'bogus'):
+            status.write_text(json.dumps({'overrides_state': state}))
+            assert not mod.creation_allowed(str(data_dir))
+        status.unlink()
+        assert not mod.creation_allowed(str(data_dir))   # missing signal is not permission
+        status.write_text(json.dumps({'overrides_state': 'empty'}))
+        assert mod.creation_allowed(str(data_dir))
+        code, payload = mod.handle_action(cold, {'action': 'group', 'name': 'x', 'value': 'G'}, str(data_dir))
+        assert code == 200 and payload == {'pin': [], 'group': {'x': 'G'}}
+        # atomic no-replace creation: a second creator loses and leaves the first intact
+        cp = Path(d) / 'create.json'
+        assert mod.create_cfg(cp, {'pin': ['a'], 'group': {}})
+        assert mod.create_cfg(cp, {'pin': ['b'], 'group': {}}) is False
+        assert json.loads(cp.read_text()) == {'pin': ['a'], 'group': {}}
+        # a concurrent seed winning the first-create race is merged, not overwritten
+        cold2 = Path(d) / 'cfg3' / 'overrides.json'
+        cold2.parent.mkdir()
+        orig_create = mod.create_cfg
+        calls = []
+        def fake_create(path, cfg):
+            calls.append(path)
+            path.write_text(json.dumps({'pin': ['legacy'], 'group': {'legacy': 'G'}}))
+            return False
+        mod.create_cfg = fake_create
+        try:
+            code, payload = mod.handle_action(cold2, {'action': 'group', 'name': 'x', 'value': 'G'}, str(data_dir))
+        finally:
+            mod.create_cfg = orig_create
+        assert len(calls) == 1
+        assert code == 200 and payload == {'pin': ['legacy'], 'group': {'legacy': 'G', 'x': 'G'}}
+        assert json.loads(cold2.read_text()) == payload
+        # without hard-link support, creation is refused and no final path is exposed
+        cold3 = Path(d) / 'cfg4' / 'overrides.json'
+        cold3.parent.mkdir()
+        orig_link = mod.os.link
+        def no_link(*a, **k):
+            raise OSError(1, 'Operation not permitted')
+        mod.os.link = no_link
+        try:
+            assert mod.create_cfg(cold3, {'pin': ['a'], 'group': {}}) is False
+            assert not cold3.exists()
+            code, payload = mod.handle_action(cold3, {'action': 'pin', 'name': 'a'}, str(data_dir))
+        finally:
+            mod.os.link = orig_link
+        assert code == 500 and not cold3.exists()
+        assert list(cold3.parent.iterdir()) == []
+
+
+def test_migrate_overrides_states_and_seed_failure():
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        p = base / 'overrides.json'
+        legacy = {'pin': ['a'], 'group': {'a': 'G'}}
+        assert collect.migrate_overrides(legacy, p) == (['a'], {'a': 'G'}, 'seeded')
+        assert json.loads(p.read_text()) == {'pin': ['a'], 'group': {'a': 'G'}}
+        assert collect.migrate_overrides({'pin': ['b'], 'group': {}}, p) == (['a'], {'a': 'G'}, 'ok')
+        assert collect.migrate_overrides({}, p) == (['a'], {'a': 'G'}, 'ok')
+        # no legacy values and no sidecar: empty and editable, no file created
+        q = base / 'empty.json'
+        assert collect.migrate_overrides({}, q) == ([], {}, 'empty')
+        assert not q.exists()
+        # legacy that cannot pass validation is reported, not silently dropped
+        bad = {'pin': ['a'], 'group': {'a': 'G', 'b': 'x' * 201}}
+        r = base / 'bad.json'
+        assert collect.migrate_overrides(bad, r) == (['a'], {'a': 'G', 'b': 'x' * 201}, 'seed_failed')
+        assert not r.exists()
+        # an existing invalid sidecar is reported invalid and left untouched
+        s = base / 'invalid.json'
+        s.write_text('{bad')
+        assert collect.migrate_overrides(legacy, s) == (['a'], {'a': 'G'}, 'invalid')
+        assert s.read_text() == '{bad'
+        # dangling symlink sidecar is invalid, never "missing"
+        link = base / 'dangling.json'
+        link.symlink_to(base / 'nowhere.json')
+        assert collect.read_overrides(link) == (None, 'invalid')
+        assert collect.migrate_overrides(legacy, link)[2] == 'invalid'
+        # raw sidecar over 64 KiB is invalid, matching the API
+        big = base / 'big.json'
+        big.write_text(json.dumps({'pin': ['a']}) + ' ' * (collect.PROJECTS_CFG_MAX_BYTES + 1))
+        assert collect.read_overrides(big) == (None, 'invalid')
+        # extra top-level keys are rejected by collector and API alike
+        extra = base / 'extra.json'
+        extra.write_text(json.dumps({'pin': ['a'], 'group': {}, 'hide': ['x']}))
+        assert collect.read_overrides(extra) == (None, 'invalid')
+        # projects.json state: absent is verified, malformed/dangling is unknown
+        pc, st = collect.read_projects_cfg(base / 'nope.json')
+        assert st == 'missing' and pc['pin'] == [] and pc['group'] == {}
+        badp = base / 'projects-bad.json'
+        badp.write_text('{bad')
+        assert collect.read_projects_cfg(badp)[1] == 'invalid'
+        plink = base / 'projects-link.json'
+        plink.symlink_to(base / 'nope.json')
+        assert collect.read_projects_cfg(plink)[1] == 'invalid'
+        goodp = base / 'projects-ok.json'
+        goodp.write_text(json.dumps({'pin': ['a'], 'group': {'a': 'G'}}))
+        pc, st = collect.read_projects_cfg(goodp)
+        assert st == 'ok' and pc['pin'] == ['a'] and pc['group'] == {'a': 'G'}
+        assert collect.migrate_overrides({'pin': ['a'], 'group': {}}, base / 'any.json', legacy_state='invalid') == (['a'], {}, 'legacy_invalid')
+        # baseline display is preserved alongside an invalid sibling that blocks migration
+        longg = {'pin': ['alpha'], 'group': {'beta': 'B', 'long': 'x' * 201}}
+        lp = base / 'projects-long.json'
+        lp.write_text(json.dumps(longg))
+        pcfg, pstate = collect.read_projects_cfg(lp)
+        assert pstate == 'invalid'
+        assert pcfg['pin'] == ['alpha'] and pcfg['group'] == {'beta': 'B', 'long': 'x' * 201}
+        assert collect.migrate_overrides({'pin': pcfg['pin'], 'group': pcfg['group']},
+                                         base / 'x.json', legacy_state=pstate) == (
+            ['alpha'], {'beta': 'B', 'long': 'x' * 201}, 'legacy_invalid')
+        # raw pin/group shapes are validated before normalization; bad shapes block
+        for bad in ({'pin': 'a', 'group': {}}, {'pin': ['a', 3], 'group': {}},
+                    {'pin': [], 'group': []}, {'pin': [], 'group': {'a': 5}},
+                    {'pin': [''], 'group': {}}, {'pin': None}, {'group': None},
+                    {'pin': [], 'group': {'a': 'x' * 201}}):
+            bp = base / 'projects-shape.json'
+            bp.write_text(json.dumps(bad))
+            assert collect.read_projects_cfg(bp)[1] == 'invalid', bad
+        # an invalid pin/group blocks certification without discarding unrelated settings
+        mixed = base / 'projects-mixed.json'
+        mixed.write_text(json.dumps({'pin': 'bad', 'hide': ['candidate'],
+                                     'rename': {'a': 'Renamed'}, 'emoji': {'a': '🦄'}}))
+        pcfg, pstate = collect.read_projects_cfg(mixed)
+        assert pstate == 'invalid' and pcfg['hide'] == {'candidate'}
+        assert pcfg['rename'] == {'a': 'Renamed'} and pcfg['emoji'] == {'a': '🦄'}
+        assert collect.migrate_overrides({'pin': pcfg['pin'], 'group': pcfg['group']},
+                                         base / 'x.json', legacy_state=pstate) == ([], {}, 'legacy_invalid')
+
+        emptyok = base / 'projects-empty.json'
+        emptyok.write_text(json.dumps({'pin': [], 'group': {}}))
+        assert collect.read_projects_cfg(emptyok)[1] == 'ok'
+        # nonempty legacy without a migration target is blocking, never "empty"
+        env_backup = os.environ.pop('AGENT_DASHBOARD_OVERRIDES', None)
+        try:
+            assert collect.migrate_overrides({'pin': ['a'], 'group': {}}, None) == (['a'], {}, 'legacy_unmigrated')
+        finally:
+            if env_backup is not None:
+                os.environ['AGENT_DASHBOARD_OVERRIDES'] = env_backup
+
+
+def test_read_overrides_distinguishes_missing_and_invalid():
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / 'overrides.json'
+        assert collect.read_overrides(p) == (None, 'missing')
+        p.write_text('{bad')
+        assert collect.read_overrides(p) == (None, 'invalid')
+        p.write_text(json.dumps({'pin': ['x' * 201], 'group': {}}))
+        assert collect.read_overrides(p) == (None, 'invalid')
+        p.write_text(json.dumps({'pin': ['b'], 'group': {'b': 'G'}}))
+        assert collect.read_overrides(p) == ({'pin': ['b'], 'group': {'b': 'G'}}, 'ok')
+
+
+def test_seed_overrides_validates_limits_and_protected_paths():
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        p = base / 'cfg' / 'overrides.json'
+        p.parent.mkdir()
+        assert not collect.seed_overrides(p, {'pin': ['x' * 201], 'group': {}})
+        assert not collect.seed_overrides(p, {'pin': ['p%d' % i for i in range(501)], 'group': {}})
+        assert not collect.seed_overrides(p, {'pin': [], 'group': {'a': 'g' * 201}})
+        assert not collect.seed_overrides(p, {'pin': [], 'group': {'k' * 201: 'v'}})
+        assert not collect.seed_overrides(p, {'pin': [], 'group': {'a': 5}})
+        assert not collect.seed_overrides(p, {'pin': [], 'group': {'k%d' % i: 'g' for i in range(501)}})
+        assert not collect.seed_overrides(p, {'pin': [], 'group': {'k%d' % i: 'v' * 200 for i in range(500)}})
+        assert not p.exists()
+        for attr, sub in (('HERMES_HOME', 'hermes'), ('CODEX_HOME', 'codex'), ('DOCS_DIR', 'docs')):
+            target = base / sub / 'overrides.json'
+            target.parent.mkdir()
+            with patch.object(collect, attr, base / sub):
+                assert not collect.seed_overrides(target, {'pin': ['a'], 'group': {}})
+            assert not target.exists()
+        link = base / 'link.json'
+        link.symlink_to(p)
+        assert not collect.seed_overrides(link, {'pin': ['a'], 'group': {}})
+        assert collect.seed_overrides(p, {'pin': ['a'], 'group': {'a': 'G', 'b': ''}})
+        assert json.loads(p.read_text()) == {'pin': ['a'], 'group': {'a': 'G'}}
+        p.write_text('keep me')
+        assert not collect.seed_overrides(p, {'pin': ['b'], 'group': {}})
+        assert p.read_text() == 'keep me'
+
+
+def test_template_pin_hit_testing():
+    css = TEMPLATE.read_text(encoding='utf-8')
+    assert 'pointer-events:none' in css.split('.tile .pin{', 1)[1].split('}', 1)[0]
+    assert '.ghead.stale{visibility:hidden}' in css
+
+
+def test_template_native_hold_during_refusal():
+    chrome = (shutil.which('google-chrome') or shutil.which('chromium') or
+              '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+    if not Path(chrome).is_file() or not shutil.which('node'):
+        raise unittest.SkipTest('Chrome and Node required')
+    groups = {'alpha': 'Work', 'literal': 'Pinned', 'control': 'Work\rTeam'}
+    projects = [dict(name=name, path='/projects/' + name, running=int(name in groups),
+                     pin=None if name in groups else 0, group=groups.get(name, ''),
+                     hermes=[], codex=[], todo=dict(open=0, done=0, total=0, pct=None, items=[]),
+                     hermes_total=0, codex_total=0)
+                for name in [*groups, 'excluded']]
+    data = dict(projects=projects, errors=[], window_days=7, generated_at='2026-01-02T03:04:05Z',
+                totals=dict(projects=4, running=3, hermes_sessions=0, codex_sessions=0,
+                            todo_done=0, todo_total=0))
+    html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
+    # Chrome's private CDP pipe uses NUL-delimited JSON; no debug port or driver.
+    js = r'''
+    const assert = require('node:assert/strict'), html = require('node:fs').readFileSync(0);
+    let reads = 0;
+    const server = require('node:http').createServer((req, res) => {
+      res.setHeader('Connection', 'close');
+      if (req.url === '/') return res.writeHead(200, {'Content-Type':'text/html; charset=utf-8'}).end(html);
+      if (req.url !== '/api/overrides') return res.writeHead(404).end();
+      if (++reads > 1) return res.writeHead(500).end();
+      res.end(process.argv[3]);
+    });
+    server.listen(0, '127.0.0.1', async () => {
+      const chrome = require('node:child_process').spawn(process.argv[1], [
+        '--headless', '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
+        '--user-data-dir=' + process.argv[2], '--remote-debugging-pipe', '--window-size=1200,900',
+        'about:blank'], {stdio:['ignore','ignore','ignore','pipe','pipe']});
+      const timer = setTimeout(() => {
+        console.error('CDP timeout', id, reads);
+        process.exitCode = 1;
+        chrome.kill();
+        server.close();
+      }, 10000);
+      let id = 0, buffer = '', sessionId;
+      const pending = new Map();
+      chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
+        const messages = (buffer + chunk).split('\0');
+        buffer = messages.pop();
+        for (const msg of messages){
+          const m = JSON.parse(msg);
+          if (m.method === 'Runtime.exceptionThrown') console.error(m.params.exceptionDetails.exception?.description);
+          if (m.id) { pending.get(m.id)(m); pending.delete(m.id); }
+        }
+      });
+      async function call(method, params = {}){
+        const reply = new Promise(resolve => pending.set(++id, resolve));
+        chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + '\0');
+        const m = await reply;
+        assert.ifError(m.error);
+        return m.result;
+      }
+      async function evaluate(expression){
+        const r = await call('Runtime.evaluate', {expression, awaitPromise:true, returnByValue:true});
+        assert.ifError(r.exceptionDetails);
+        return r.result.value;
+      }
+      try {
+        const tabs = async () => (await call('Target.getTargets')).targetInfos.filter(t => t.type === 'page');
+        const pages = await tabs();
+        assert.equal(pages.length, 1);
+        sessionId = (await call('Target.attachToTarget', {targetId:pages[0].targetId, flatten:true})).sessionId;
+        await call('Runtime.enable');
+        await call('Page.navigate', {url:'http://127.0.0.1:' + server.address().port + '/'});
+        while (!await evaluate('typeof resyncBusy !== "undefined" && !resyncBusy'))
+          await new Promise(resolve => setTimeout(resolve, 20));
+        assert.equal(await evaluate('canEdit()'), true);
+        const point = await evaluate(`(() => {
+          listFilter.value = 'running'; listFilter.dispatchEvent(new Event('change'));
+          window.held = grid.querySelector('.tile[data-key="/projects/control"]');
+          held.scrollIntoView({block:'center'});
+          held.onclick = e => window.clicked = e.isTrusted;
+          window.layout = () => JSON.stringify([...grid.children].map(n => n.getBoundingClientRect()));
+          window.before = layout();
+          window.labels = () => [...grid.querySelectorAll('.ghead')].map(h =>
+            [h.dataset.kind, h.textContent, getComputedStyle(h).visibility]);
+          const r = held.getBoundingClientRect();
+          return {x:r.x+r.width/2, y:r.y+r.height/2};
+        })()`);
+        const mouse = type => call('Input.dispatchMouseEvent', {...point,type,button:'left',clickCount:1});
+        await mouse('mousePressed');
+        await evaluate('resyncEdit()');
+        assert.equal(reads, 2);
+        assert.equal(await evaluate('pointerDown && !canEdit() && held.isConnected && layout() === before'), true);
+        const visible = [['group','Pinned','visible'], ['group','Work\nTeam','visible']];
+        assert.deepEqual(await evaluate('labels()'), [['pinned','Pinned','hidden'], ...visible]);
+        await mouse('mouseReleased');
+        assert.equal(await evaluate('window.clicked && !held.isConnected && expanded === "/projects/control"'), true);
+        assert.deepEqual(await evaluate('labels()'), [visible[0], ['group','Work','visible'], visible[1]]);
+        sessionId = undefined;
+        assert.deepEqual((await tabs()).map(t => t.targetId), [pages[0].targetId]);
+      } catch (e) { console.error(e); process.exitCode = 1; }
+      finally {
+        clearTimeout(timer);
+        server.close();
+        chrome.kill();
+      }
+    });'''
+    with tempfile.TemporaryDirectory(prefix='dashboard-hold-') as profile:
+        subprocess.run(['node', '-e', js, chrome, profile, json.dumps(dict(pin=['alpha'], group=groups))],
+                       input=html, text=True, check=True, timeout=15)
+
+
+def _editor_node_fixture():
+    if shutil.which('node') is None:
+        print('SKIP test_template_editor_projection_deferral_and_seq: Node.js not found')
+        raise unittest.SkipTest('Node.js not found')
+    todo = {'file': None, 'done': 0, 'open': 0, 'total': 0, 'pct': None,
+            'first_open': None, 'items_truncated': False, 'items': []}
+    data = {
+        'generated_at': '2026-01-02T03:04:05+00:00',
+        'window_days': 7,
+        'errors': [],
+        'totals': {'projects': 2, 'hermes_sessions': 0, 'codex_sessions': 0,
+                   'running': 0, 'todo_done': 0, 'todo_total': 0},
+        'projects': [
+            {'name': 'alpha', 'path': '/tmp/alpha', 'running': 0, 'last_at': None,
+             'hermes_total': 0, 'codex_total': 0, 'todo': dict(todo), 'hermes': [], 'codex': []},
+            {'name': 'scratchy', 'path': '/private/tmp/scratchy', 'running': 0, 'last_at': None,
+             'hermes_total': 0, 'codex_total': 0, 'todo': dict(todo), 'hermes': [], 'codex': []},
+        ],
+    }
+    html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
+    script = html.split('<script>')[1].split('</script>')[0]
+    js = '''const nodes = {'status-data':{textContent:process.argv[1]}};
+    function el(id){
+      const e = {id, textContent:'', innerHTML:'', hidden:false, scrollTop:0, __l:{},
+        querySelectorAll(){return [];}, querySelector(){return null;}, contains(){return false;},
+        classList:{add(){},remove(){},toggle(){},contains(){return false;}}};
+      e.addEventListener = (t,f) => { (e.__l[t] ??= []).push(f); };
+      return e;
+    }
+    const docL = {}, winL = {};
+    const document = {getElementById:id => nodes[id] ??= el(id),
+      addEventListener(t,f){ (docL[t] ??= []).push(f); }, activeElement: null};
+    document.getElementById('listFilter').value = 'all';
+    document.getElementById('sort').value = 'recent';
+    const window = {scrollY:0, scrollTo(){}, addEventListener(t,f){ (winL[t] ??= []).push(f); }};
+    const location = {pathname:'/'};
+    let pollTick;
+    const setInterval = (fn, ms) => { if (ms === 15000) pollTick = fn; return 0; };
+    let fetchImpl = () => Promise.reject(new Error('no network'));
+    const fetch = (...args) => fetchImpl(...args);''' + script
+    return data, js
+
+
+def _check_numeric_group(refresh):
+    data, js = _editor_node_fixture()
+    data['projects'][1].update(name='beta', path='/tmp/beta')
+    initial = json.dumps(data) if refresh else None
+    data['projects'][1]['group'] = 7
+    if refresh:
+        data['generated_at'] = '2026-01-02T03:04:06+00:00'
+        js += '\nrequire("assert")(applyStatus(JSON.parse(process.argv[2])));'
+    js += '''
+    const check = require('assert');
+    check.strictEqual(nodes.count.textContent, '2 of 2 projects');
+    for (const key of ['/tmp/alpha', '/tmp/beta']) check(grid.innerHTML.includes(`data-key="${key}"`));
+    check(!grid.innerHTML.includes('class="ghead"'));
+    const tile = {dataset:{key:'/tmp/alpha'}, closest(sel){return sel === '.tile' ? this : null;}};
+    grid.__l.click.forEach(fn => fn({target:tile}));
+    check(grid.innerHTML.includes('class="einput" data-name="alpha"'));
+    const input = {dataset:{name:'beta'}, value:'draft'};
+    const head = {dataset:{kind:'group', group:'7'}, classList:new Set()};
+    grid.querySelectorAll = sel => sel === '.ghead' ? [head] : sel === '.einput' ? [input] : [];
+    lockEditorToPublished();
+    check(input.disabled && input.value === '' && head.classList.has('stale'));
+    '''
+    snapshot = json.dumps(data)
+    subprocess.run(['node', '-e', js, initial or snapshot, snapshot], check=True)
+
+
+def test_numeric_group_cold_load():
+    _check_numeric_group(False)
+
+
+def test_numeric_group_refresh():
+    _check_numeric_group(True)
+
+
+def test_template_editor_projection_deferral_and_seq():
+    data, js = _editor_node_fixture()
+    js += '''
+    (async () => {
+      const D = JSON.parse(process.argv[1]);
+      const tick = () => new Promise(r => setTimeout(r, 5));
+      const resp = cfg => ({ok: true, status: 200, json: async () => cfg});
+      const out = {};
+      apiReady = true;
+      editCfg = {pin: ['scratchy'], group: {'scratchy': 'Grp', 'alpha': 'A'}};
+      const m = buildProjects(D);
+      out.scratchInProjects = m.projects.some(p => p.name === 'scratchy' && p.pin === 0);
+      out.scratchFolded = m.scratchProjects.length;
+      out.alphaGroup = (m.projects.find(p => p.name === 'alpha') || {}).group;
+      apiReady = false;
+      out.staticReadOnly = detailHtml(m.projects.find(p => p.name === 'alpha')).includes('disabled');
+      apiReady = true;
+      out.editableWhenReady = !detailHtml(m.projects.find(p => p.name === 'alpha')).includes('disabled');
+      render();
+      const grid1 = nodes.grid.innerHTML;
+      out.renderPinned = grid1.includes('>Pinned<') && grid1.includes('data-key=\"/private/tmp/scratchy\"') && !grid1.includes('__scratch__');
+      out.gridGroup = grid1.includes('>A<');
+      const dAlpha = detailHtml(m.projects.find(p => p.name === 'alpha'));
+      const dScr = detailHtml(m.projects.find(p => p.name === 'scratchy'));
+      out.btnAction = dAlpha.includes('data-action=\"pin\"') && dScr.includes('data-action=\"unpin\"');
+      editCfg = {pin: [], group: {}};
+      render();
+      const grid2 = nodes.grid.innerHTML;
+      out.unpinRender = !grid2.includes('>Pinned<') && !grid2.includes('data-key=\"/private/tmp/scratchy\"') && grid2.includes('data-key=\"__scratch__\"');
+      // saves are serialized in user-action order; the next POST waits for the previous response
+      const calls = [];
+      fetchImpl = (url, opts) => new Promise((res, rej) => calls.push({url, opts, res, rej}));
+      saveEdit('pin', 'alpha');
+      saveEdit('group', 'alpha', 'B');
+      await tick();
+      out.firstOnly = calls.length === 1 && JSON.parse(calls[0].opts.body).action === 'pin';
+      calls[0].res(resp({pin: ['alpha'], group: {}}));
+      await tick();
+      out.secondIssued = calls.length === 2 && JSON.parse(calls[1].opts.body).action === 'group';
+      out.afterFirst = JSON.parse(JSON.stringify(editCfg));
+      calls[1].res(resp({pin: ['alpha'], group: {'alpha': 'B'}}));
+      await tick();
+      out.afterBoth = JSON.parse(JSON.stringify(editCfg));
+      fetchImpl = (url, opts) => {
+        if (opts && opts.method === 'POST') return Promise.resolve({ok: false, status: 500, json: async () => ({error: 'boom'})});
+        return Promise.resolve(resp(JSON.parse(JSON.stringify(editCfg))));
+      };
+      saveEdit('pin', 'zzz');
+      await tick();
+      out.failKeeps = JSON.stringify(editCfg) === JSON.stringify(out.afterBoth);
+      // a button carries its action from render time, not from mutable config
+      const posts = [];
+      fetchImpl = (url, opts) => { posts.push(JSON.parse(opts.body)); return Promise.resolve(resp(editCfg)); };
+      editCfg = {pin: [], group: {}};
+      const staleBtn = {dataset: {name: 'alpha', action: 'unpin'}, closest: sel => sel === '.ebtn' ? staleBtn : null};
+      nodes.grid.__l.click[0]({target: staleBtn, stopPropagation(){}, preventDefault(){}});
+      await tick();
+      out.boundAction = posts.length === 1 && posts[0].action === 'unpin' && posts[0].name === 'alpha';
+      // redraws are deferred while an editor input holds focus, then flushed on focusout
+      fetchImpl = () => Promise.reject(new Error('no network'));
+      const beforeF = nodes.grid.innerHTML;
+      document.activeElement = {tagName: 'INPUT'};
+      nodes.grid.contains = () => true;
+      editCfg = {pin: ['alpha'], group: {}};
+      render();
+      out.focusRenderHeld = nodes.grid.innerHTML === beforeF && deferredRender;
+      document.activeElement = null;
+      docL.focusout[0]();
+      out.focusFlushed = nodes.grid.innerHTML !== beforeF;
+      // pointer press holds poll/render redraws until pointerup
+      const before = nodes.grid.innerHTML;
+      winL.pointerdown[0]();
+      editCfg = {pin: ['alpha'], group: {'alpha': 'A'}};
+      render();
+      out.deferredRenderHeld = nodes.grid.innerHTML === before;
+      const D2 = JSON.parse(JSON.stringify(D));
+      D2.generated_at = '2026-01-02T04:05:06+00:00';
+      D2.projects.push(Object.assign({}, D.projects[0], {name: 'beta', path: '/tmp/beta'}));
+      applyStatus(D2);
+      docL.focusout[0]();
+      out.deferredPollHeld = nodes.grid.innerHTML === before;
+      winL.pointerup[0]();
+      await tick();
+      const after = nodes.grid.innerHTML;
+      out.flushed = after !== before && after.includes('data-key=\\\"/tmp/beta\\\"') && after.includes('>Pinned<');
+      // a POST that lost its response is reconciled from an authoritative GET
+      const rec = [];
+      fetchImpl = (url, opts) => new Promise((res, rej) => rec.push({opts, res, rej}));
+      saveEdit('pin', 'alpha');
+      await tick();
+      out.reconcilePosted = rec.length === 1 && rec[0].opts.method === 'POST';
+      rec[0].rej(new Error('network'));
+      await tick();
+      out.reconcileGet = rec.length === 2 && !rec[1].opts.method;
+      rec[1].res(resp({pin: ['alpha'], group: {}}));
+      await tick();
+      out.reconcileApplied = editCfg.pin.length === 1 && editCfg.pin[0] === 'alpha';
+      // reconciliation is fenced against a newer queued action
+      const rec2 = [];
+      fetchImpl = (url, opts) => new Promise((res, rej) => rec2.push({opts, res, rej}));
+      saveEdit('pin', 'beta');
+      await tick();
+      rec2[0].rej(new Error('lost'));
+      await tick();
+      saveEdit('unpin', 'alpha');
+      rec2[1].res(resp({pin: ['STALE'], group: {}}));
+      await tick();
+      out.reconcileFenced = editCfg.pin.length === 1 && editCfg.pin[0] === 'alpha'
+        && rec2.length === 3 && JSON.parse(rec2[2].opts.body).action === 'unpin';
+      rec2[2].res(resp({pin: [], group: {}}));
+      await tick();
+      out.queuedAfterReconcile = editCfg.pin.length === 0;
+      // an unchanged poll must not swallow a deferred save redraw
+      fetchImpl = () => Promise.reject(new Error('no network'));
+      document.activeElement = {tagName: 'INPUT'};
+      nodes.grid.contains = () => true;
+      applyStatus(JSON.parse(JSON.stringify(S)));
+      editCfg = {pin: ['alpha'], group: {'beta': 'ZZ'}};
+      render();
+      const beforeU = nodes.grid.innerHTML;
+      out.unchangedHeld = nodes.grid.innerHTML === beforeU;
+      document.activeElement = null;
+      docL.focusout[0]();
+      out.unchangedFlushPainted = nodes.grid.innerHTML !== beforeU && nodes.grid.innerHTML.includes('>ZZ<');
+      // Escape discards a focused draft, suppresses its change save, and closes the detail
+      let escPosts = 0;
+      fetchImpl = (url, opts) => { if (opts && opts.method === 'POST') escPosts++; return Promise.reject(new Error('no network')); };
+      expanded = '/tmp/alpha';
+      editCfg = {pin: [], group: {}};
+      const escInp = {tagName: 'INPUT', dataset: {name: 'alpha'}, value: 'DRAFT',
+        classList: {contains: c => c === 'einput'},
+        closest: sel => sel === '.einput' ? escInp : null,
+        blur(){ escInp.blurred = true; document.activeElement = null;
+                nodes.grid.__l.change[0]({target: escInp}); docL.focusout[0](); }};
+      document.activeElement = escInp;
+      nodes.grid.contains = x => x === escInp;
+      docL.keydown[0]({key: 'Escape'});
+      await tick();
+      out.escapeClosed = expanded === null && escInp.blurred === true && escInp.value === '';
+      out.escapeNoSave = escPosts === 0;
+      // exhausted reconciliation marks the state unconfirmed, disables edits, guards handlers,
+      // and a later poll recovers from the authoritative API
+      let recFails = 0;
+      fetchImpl = (url, opts) => {
+        if (opts && opts.method === 'POST') return Promise.reject(new Error('lost'));
+        if (url === 'status.json') return Promise.reject(new Error('no poll'));
+        recFails++;
+        if (recFails <= 2) return Promise.resolve({ok: false, status: 503, json: async () => ({})});
+        return Promise.resolve(resp({pin: ['alpha'], group: {'alpha': 'REC'}}));
+      };
+      editCfg = {pin: [], group: {}};
+      saveEdit('pin', 'alpha');
+      await new Promise(r => setTimeout(r, 400));
+      out.unconfirmed = editUnconfirmed === true && canEdit() === false;
+      out.disabledWhenUnconfirmed = detailHtml(m.projects.find(p => p.name === 'alpha')).includes('disabled');
+      const guardFetch = fetchImpl;
+      let guardPosts = 0;
+      fetchImpl = (url, opts) => { if (opts && opts.method === 'POST') guardPosts++; return Promise.reject(new Error('no net')); };
+      const gbtn = {dataset: {name: 'alpha', action: 'pin'}, closest: sel => sel === '.ebtn' ? gbtn : null};
+      nodes.grid.__l.click[0]({target: gbtn, stopPropagation(){}, preventDefault(){}});
+      const ginp = {dataset: {name: 'alpha'}, value: 'X', closest: sel => sel === '.einput' ? ginp : null};
+      nodes.grid.__l.change[0]({target: ginp});
+      await tick();
+      out.guarded = guardPosts === 0;
+      fetchImpl = guardFetch;
+      await poll();
+      out.recovered = editUnconfirmed === false && canEdit() === true && editCfg.group.alpha === 'REC';
+      expanded = '/tmp/alpha';
+      render();
+      const published = {...D2, generated_at: '2026-01-02T04:30:00+00:00', overrides: {},
+        projects: D2.projects.map(p => ({...p, pin: null, group: ''}))};
+      const refused = {ok: false, status: 500};
+      out.authorityLost = [];
+      out.authorityBack = [];
+      for (const fail of [async () => refused, async () => resp({pin: []}),
+                          async () => ({ok: true, json: async () => JSON.parse('{')}),
+                          async () => { throw new Error('offline'); }]) {
+        const cached = nodes.grid.innerHTML.includes('value="REC"');
+        fetchImpl = url => url === 'status.json' ? Promise.resolve(resp(published)) : fail();
+        await poll();
+        out.authorityLost.push(cached && S.generated_at === published.generated_at
+          && !apiReady && !editStateReady() && !canEdit() && !nodes.grid.innerHTML.includes('REC')
+          && nodes.grid.innerHTML.includes('data-action="pin" disabled')
+          && nodes.grid.innerHTML.includes('value="" disabled'));
+        fetchImpl = guardFetch;
+        await poll();
+        out.authorityBack.push(apiReady && editStateReady() && canEdit()
+          && nodes.grid.innerHTML.includes('value="REC">')
+          && nodes.grid.innerHTML.includes('data-action="unpin">'));
+      }
+      {
+        const input = {tagName: 'INPUT', dataset: {name: 'alpha'}, value: 'DRAFT'};
+        const button = {dataset: {name: 'alpha', action: 'unpin'}, textContent: 'Unpin'};
+        const tile = {dataset: {key: '/tmp/alpha'}, pinned: true,
+          closest(sel){ return sel === '.tile' ? this : null; },
+          classList: {toggle(c, on){ if (c === 'has-pin') tile.pinned = on; }},
+          marker: {remove(){ tile.marker = null; }},
+          querySelector(sel){ return sel === '.pin' ? this.marker : null; }};
+        const {contains, querySelectorAll} = grid;
+        grid.contains = x => x === input;
+        const heads = [];
+        grid.querySelectorAll = sel => ({'.ghead': heads, '.einput': [input], '.ebtn': [button], '.tile[data-key]': [tile]}[sel] || []);
+        let gets = 0, posts = 0, result = resp({pin: [], group: {alpha: 'Fresh'}});
+        fetchImpl = async (url, opts) => {
+          if (opts.method === 'POST') { posts++; return refused; }
+          if (url === 'api/overrides') { gets++; return result; }
+          return resp(published);
+        };
+        document.activeElement = input;
+        await pollTick();
+        const held = gets === 1 && canEdit() && editCfg.group.alpha === 'REC' && input.value === 'DRAFT';
+        document.activeElement = null;
+        docL.focusout[0]();
+        await pollTick();
+        out.focusFresh = held && editCfg.group.alpha === 'Fresh' && grid.innerHTML.includes('value="Fresh"');
+        result = resp({pin: ['alpha'], group: {alpha: 'REC'}});
+        await pollTick();
+        document.activeElement = input;
+        result = refused;
+        const prior = gets;
+        await pollTick();
+        await tick();
+        out.focusLost = gets === prior + 1 && !posts && !apiReady && !canEdit()
+          && input.disabled && input.value === '' && button.disabled;
+        document.activeElement = null;
+        docL.focusout[0]();
+        fetchImpl = guardFetch;
+        await poll();
+        Object.assign(input, {disabled: false, value: 'REC'});
+        button.disabled = false; button.textContent = 'Unpin'; button.dataset.action = 'unpin';
+        tile.pinned = true; tile.marker = {remove(){ tile.marker = null; }};
+        const beforePress = grid.innerHTML;
+        function mountHeads(html){
+          heads.length = 0;
+          // HTML input preprocessing happens before attributes are tokenized.
+          html = html.replace(/\\r\\n?/g, '\\n');
+          for (const [, kind, group, sid, textContent] of html.matchAll(/class="ghead" data-kind="([^"]+)" data-group="([^"]+)"(?: data-sid="([^"]+)")?>([^<]+)/g))
+            heads.push({dataset: {kind, group, sid}, textContent, classList: new Set()});
+        }
+        mountHeads(beforePress);
+        let deliver;
+        fetchImpl = () => new Promise(resolve => { deliver = resolve; });
+        const reading = resyncEdit();
+        winL.pointerdown[0]();
+        deliver(refused);
+        await reading;
+        out.pressLost = grid.innerHTML === beforePress && !tile.pinned && !tile.marker
+          && button.disabled && button.textContent === 'Pin' && button.dataset.action === 'pin'
+          && input.disabled && input.value === '' && !canEdit();
+        out.pressHeads = heads.some(h => h.textContent === 'Pinned') && heads.every(h => h.classList.has('stale'));
+        winL.pointerup[0]();
+        await tick();
+        out.pressFlush = grid.innerHTML !== beforePress && !grid.innerHTML.includes('class="ghead"')
+          && grid.innerHTML.includes('data-action="pin" disabled');
+        // Repeat with a click dispatched before the release timer runs.
+        fetchImpl = guardFetch;
+        await poll();
+        tile.pinned = true; tile.marker = {remove(){ tile.marker = null; }};
+        fetchImpl = () => new Promise(resolve => { deliver = resolve; });
+        const repeat = resyncEdit();
+        winL.pointerdown[0]();
+        deliver(refused);
+        await repeat;
+        const mounted = grid.innerHTML === beforePress && !tile.marker && expanded === tile.dataset.key;
+        winL.pointerup[0]();
+        grid.__l.click.forEach(fn => fn({target: tile}));
+        await tick();
+        out.pressClick = mounted && expanded === null && !grid.innerHTML.includes('class="ghead"');
+        const oldFilter = listFilter.value, oldS = S;
+        const alpha = published.projects.find(p => p.name === 'alpha');
+        out.pressSections = [];
+        for (const filtered of [true, false]){
+          listFilter.value = filtered ? 'running' : 'all';
+          S = {...published, projects: [{...alpha, running: 1, group: 'Work'},
+            {...alpha, name: 'other', path: '/tmp/other', running: 0,
+              pin: filtered ? 0 : null, group: filtered ? '' : 'Pinned'}]};
+          applyEdit({pin: ['alpha'], group: {alpha: 'Work', other: 'Pinned'}}, null);
+          const heldHtml = grid.innerHTML;
+          mountHeads(heldHtml);
+          const read = resyncEdit();
+          winL.pointerdown[0]();
+          deliver(refused);
+          await read;
+          const hidden = grid.innerHTML === heldHtml && heads.length === (filtered ? 1 : 2)
+            && heads[0].dataset.kind === 'pinned' && heads[0].classList.has('stale')
+            && heads.every(h => h.textContent === 'Pinned' && h.dataset.group === 'Pinned')
+            && (filtered || (heads[1].dataset.kind === 'group' && !heads[1].classList.has('stale')));
+          winL.pointerup[0]();
+          await tick();
+          mountHeads(grid.innerHTML);
+          out.pressSections.push([hidden, heads.every(h => h.dataset.kind === 'group' && h.dataset.group === h.textContent)
+            && heads.map(h => h.textContent).join(',') === (filtered ? 'Work' : 'Pinned,Work')]);
+        }
+        out.lineHeads = [];
+        for (const group of ['Work\\rTeam', 'Work\\nTeam']){
+          const other = group.includes('\\r') ? 'Work\\nTeam' : 'Work\\rTeam';
+          S = {...published, projects: [{...alpha, group}]};
+          mountHeads(buildGrid(buildProjects(S)).html);
+          const kept = heads[0];
+          mountHeads(buildGrid(buildProjects({...S, projects: [{...alpha, group: other}]})).html);
+          const stale = heads[0];
+          heads.push(kept);
+          lockEditorToPublished();
+          out.lineHeads.push(heads.every(h => h.dataset.group === 'Work\\nTeam'
+              && h.dataset.sid && /^[!-~]+$/.test(h.dataset.sid))
+            && kept.dataset.sid !== stale.dataset.sid && !kept.classList.has('stale') && stale.classList.has('stale'));
+        }
+        S = oldS; listFilter.value = oldFilter;
+        expanded = tile.dataset.key;
+        Object.assign(grid, {contains, querySelectorAll});
+        fetchImpl = guardFetch;
+        await poll();
+      }
+      let finishRead, finishPost;
+      fetchImpl = (url, opts) => new Promise(resolve => {
+        if (opts.method === 'POST') finishPost = resolve; else finishRead = resolve;
+      });
+      const staleRead = resyncEdit();
+      saveEdit('group', 'alpha', 'Latest');
+      finishRead(refused);
+      await staleRead;
+      out.failedReadFenced = savesInFlight === 1 && canEdit();
+      finishPost(resp({pin: ['alpha'], group: {alpha: 'Latest'}}));
+      await saveChain;
+      out.latestSaved = canEdit() && nodes.grid.innerHTML.includes('value="Latest">');
+      expanded = null;
+      // concurrent recovery reads are serialized: a second resync is skipped while one runs
+      editUnconfirmed = true; editPainted = false;
+      const rq = [];
+      fetchImpl = (url, opts) => {
+        if (url === 'status.json') return Promise.reject(new Error('no poll'));
+        return new Promise(res => rq.push(res));
+      };
+      const rp1 = resyncEdit();
+      const rp2 = resyncEdit();
+      out.resyncSingle = rq.length === 1;
+      rq[0](resp({pin: ['x'], group: {}}));
+      await tick();
+      await Promise.all([rp1, rp2]);
+      out.resyncApplied = editCfg.pin[0] === 'x' && editUnconfirmed === false;
+      // only a complete, valid pin/group payload is adopted
+      out.invalidCfg = validEditCfg({pin: ['a']}) === false
+        && validEditCfg({pin: ['a'], group: {}, z: 1}) === false
+        && validEditCfg({pin: ['a'], group: {'a': 5}}) === false
+        && validEditCfg({pin: ['a'], group: {}}) === true;
+      apiReady = false; editPainted = false; editUnconfirmed = false;
+      fetchImpl = (url, opts) => Promise.resolve(resp({pin: ['a']}));
+      await loadEditCfg();
+      out.partialIgnored = apiReady === false && canEdit() === false;
+      // handlers only admit actions after the validated state has been painted
+      apiReady = true; editUnconfirmed = false; editPainted = false;
+      let paintPosts = 0;
+      fetchImpl = (url, opts) => {
+        if (opts && opts.method === 'POST') paintPosts++;
+        return Promise.reject(new Error('no'));
+      };
+      const pbtn = {dataset: {name: 'alpha', action: 'pin'}, closest: sel => sel === '.ebtn' ? pbtn : null};
+      document.activeElement = null;
+      nodes.grid.__l.click[0]({target: pbtn, stopPropagation(){}, preventDefault(){}});
+      await tick();
+      out.guardUntilPainted = paintPosts === 0;
+      render();
+      out.paintedAllows = canEdit() === true;
+      // an initial 409 is retried on later polls without enabling controls in between
+      apiReady = false; editPainted = false; editUnconfirmed = false;
+      fetchImpl = (url, opts) => {
+        if (url === 'status.json') return Promise.reject(new Error('no poll'));
+        return Promise.resolve({ok: false, status: 409, json: async () => ({})});
+      };
+      await loadEditCfg();
+      out.initial409 = apiReady === false && canEdit() === false;
+      let hydrateTries = 0;
+      fetchImpl = (url, opts) => {
+        if (url === 'status.json') return Promise.reject(new Error('no poll'));
+        hydrateTries++;
+        return Promise.resolve(resp({pin: ['alpha'], group: {'alpha': 'H'}}));
+      };
+      await poll();
+      out.hydrateRetried = hydrateTries === 1 && apiReady === true && editCfg.group.alpha === 'H' && canEdit() === true;
+      // while unconfirmed the disabled field mirrors the published projection
+      editUnconfirmed = true; editPainted = false;
+      editCfg = {pin: ['alpha'], group: {'alpha': 'STALE'}};
+      const pubP = Object.assign({}, m.projects.find(p => p.name === 'alpha'), {group: 'PUB'});
+      const dUnc = detailHtml(pubP);
+      out.publishedField = dUnc.includes('disabled') && dUnc.includes('value=\"PUB\"') && !dUnc.includes('STALE');
+      editUnconfirmed = false;
+      // startup hydration shares the fenced single-flight read admission with recovery
+      apiReady = false; editPainted = false; editUnconfirmed = false;
+      const lf = [];
+      fetchImpl = (url, opts) => new Promise(res => lf.push(res));
+      const lf1 = resyncEdit();
+      await tick();
+      const lf2 = loadEditCfg();
+      await tick();
+      out.readFence = lf.length === 1;
+      lf[0](resp({pin: ['q'], group: {}}));
+      await tick();
+      await Promise.all([lf1, lf2]);
+      out.readFenceApplied = apiReady === true && editCfg.pin[0] === 'q';
+      // a malformed 200 during reconciliation is a failed attempt, leading to unconfirmed
+      apiReady = true; editUnconfirmed = false; editPainted = true;
+      editCfg = {pin: [], group: {}};
+      let badGET = 0;
+      fetchImpl = (url, opts) => {
+        if (opts && opts.method === 'POST') return Promise.reject(new Error('lost'));
+        badGET++;
+        return Promise.resolve(resp({pin: ['alpha']}));
+      };
+      saveEdit('pin', 'alpha');
+      await new Promise(r => setTimeout(r, 400));
+      out.malformedReconcileBlocks = editUnconfirmed === true && canEdit() === false && badGET === 2;
+      editUnconfirmed = false;
+      // payload validity mirrors the server: code points, UTF-16 scalar values, 64 KiB cap
+      const em = String.fromCodePoint(0x1F600);
+      const okGroup = {};
+      for (let i = 0; i < 100; i++) okGroup['k' + i] = 'v'.repeat(100);
+      const hugeGroup = {};
+      for (let i = 0; i < 400; i++) hugeGroup['k' + i] = 'v'.repeat(200);
+      out.validCfgEdges = validEditCfg({pin: ['a'], group: {g: em.repeat(101)}}) === true
+        && validEditCfg({pin: ['a'], group: {g: em.repeat(201)}}) === false
+        && validEditCfg({pin: ['a'], group: {g: String.fromCharCode(0xD800)}}) === false
+        && validEditCfg({pin: ['a'], group: okGroup}) === true
+        && validEditCfg({pin: ['a'], group: hugeGroup}) === false;
+      // entering unconfirmed immediately locks mounted controls to the published projection
+      S = JSON.parse(JSON.stringify(S || D2));
+      S.projects = S.projects.map(p => p.name === 'alpha' ? Object.assign({}, p, {group: 'PUB'}) : p);
+      const li = {dataset: {name: 'alpha'}, disabled: false, value: 'DRAFT'};
+      const lb = {dataset: {name: 'alpha'}, disabled: false};
+      const prevQ = nodes.grid.querySelectorAll;
+      nodes.grid.querySelectorAll = sel => sel === '.einput' ? [li] : sel === '.ebtn' ? [lb] : [];
+      lockEditorToPublished();
+      nodes.grid.querySelectorAll = prevQ;
+      out.lockedToPublished = li.disabled === true && lb.disabled === true && li.value === 'PUB';
+      // the unconfirmed warning survives until the recovery state is actually painted
+      apiReady = true; editUnconfirmed = true; editPainted = false; clearFlashOnPaint = true;
+      winL.pointerdown[0]();
+      applyEdit({pin: ['alpha'], group: {}});
+      out.flashHeldUntilPaint = clearFlashOnPaint === true;
+      winL.pointerup[0]();
+      await tick();
+      out.flashClearedOnPaint = clearFlashOnPaint === false && editPainted === true;
+      // a committed draft from a painted enabled field is admitted across a deferred repaint
+      apiReady = true; editUnconfirmed = false; editPainted = true;
+      const focusInp = {tagName: 'INPUT'};
+      document.activeElement = focusInp;
+      nodes.grid.contains = x => x === focusInp;
+      editCfg = {pin: [], group: {}};
+      let draftPost = null;
+      fetchImpl = (url, opts) => {
+        if (opts && opts.method === 'POST'){ draftPost = JSON.parse(opts.body); return Promise.resolve(resp({pin: ['alpha'], group: {'alpha': 'NEW'}})); }
+        return Promise.resolve(resp({pin: ['alpha'], group: {}}));
+      };
+      applyEdit({pin: ['alpha'], group: {}});
+      out.draftAdmitted = canEdit() === true && deferredRender === true;
+      const dinp = {dataset: {name: 'alpha'}, value: ' NEW ', closest: sel => sel === '.einput' ? dinp : null};
+      nodes.grid.__l.change[0]({target: dinp});
+      await tick();
+      out.draftPosted = !!draftPost && draftPost.action === 'group' && draftPost.value === 'NEW';
+      document.activeElement = null;
+      nodes.grid.contains = () => false;
+      docL.focusout[0]();
+      // an older poll cannot replace the newest pending snapshot while focus defers painting
+      const D3 = JSON.parse(JSON.stringify(D2));
+      D3.generated_at = '2026-01-02T05:06:07+00:00';
+      D3.projects.push(Object.assign({}, D.projects[0], {name: 'gamma', path: '/tmp/gamma'}));
+      document.activeElement = {tagName: 'INPUT'};
+      nodes.grid.contains = () => true;
+      applyStatus(D3);
+      applyStatus(D2);
+      document.activeElement = null;
+      nodes.grid.contains = () => false;
+      docL.focusout[0]();
+      out.pendingGenFence = S.generated_at === D3.generated_at && nodes.grid.innerHTML.includes('data-key=\"/tmp/gamma\"');
+      // own-property group lookup: a project named 'constructor' shows blank, not Object
+      apiReady = true; editUnconfirmed = false; editPainted = true;
+      editCfg = {pin: [], group: {}};
+      const conP = Object.assign({}, m.projects.find(p => p.name === 'alpha'), {name: 'constructor'});
+      const dCon = detailHtml(conP);
+      out.ownGroupOnly = !dCon.includes('native code') && dCon.includes('value=\"\"');
+      // own '__proto__' key is counted in the canonical 64 KiB byte parity check
+      const protoGroup = Object.create(null);
+      protoGroup['__proto__'] = 'a'.repeat(200);
+      let pidx = 0;
+      while (new TextEncoder().encode(JSON.stringify({pin: [], group: protoGroup})).length <= 64 * 1024){
+        protoGroup['k' + pidx] = 'b'.repeat(200); pidx++;
+      }
+      const overCfg = JSON.parse(JSON.stringify({pin: [], group: protoGroup}));
+      const underCfg = JSON.parse(JSON.stringify({pin: [], group: protoGroup}));
+      delete underCfg.group['k' + (pidx - 1)];
+      out.protoSizeParity = validEditCfg(overCfg) === false && validEditCfg(underCfg) === true
+        && typeof overCfg.group['__proto__'] === 'string';
+      // keyboard focus landing on another grid control survives the deferred repaint
+      apiReady = true; editUnconfirmed = false; editPainted = true;
+      const inpF = {tagName: 'INPUT'};
+      document.activeElement = inpF;
+      nodes.grid.contains = x => x === inpF;
+      const D4 = JSON.parse(JSON.stringify(D3));
+      D4.generated_at = '2026-06-01T00:00:00+00:00';
+      applyStatus(D4);
+      const destBtn = {tagName: 'BUTTON', dataset: {name: 'alpha', action: 'pin'},
+        classList: {contains: c => c === 'ebtn'}, disabled: false, focus(){ destBtn.focused = true; }};
+      document.activeElement = destBtn;
+      nodes.grid.contains = x => x === destBtn;
+      let focusLookups = 0;
+      nodes.grid.querySelectorAll = sel => { if (sel === '.ebtn'){ focusLookups++; return [destBtn]; } return []; };
+      docL.focusout[0]({relatedTarget: destBtn});
+      out.focusDeferred = S.generated_at !== D4.generated_at;
+      await new Promise(r => setTimeout(r, 10));
+      nodes.grid.querySelectorAll = prevQ;
+      out.focusRestored = destBtn.focused === true && S.generated_at === D4.generated_at && focusLookups > 0;
+      // save acknowledgment repaint preserves sibling-control focus and open disclosures
+      apiReady = true; editUnconfirmed = false; editPainted = true;
+      editCfg = {pin: [], group: {}};
+      const pinBtn = {tagName: 'BUTTON', classList: {contains: c => c === 'ebtn'}, dataset: {name: 'alpha', action: 'pin'}};
+      document.activeElement = pinBtn;
+      nodes.grid.contains = () => false;
+      const newPinBtn = {classList: {contains: c => c === 'ebtn'}, dataset: {name: 'alpha', action: 'unpin'},
+        disabled: false, focus(){ newPinBtn.focused = true; }};
+      let ackLookups = 0;
+      const origPublish = publishGrid;
+      let sawFolds = null;
+      publishGrid = (view, folds) => { sawFolds = folds; origPublish(view, folds); };
+      nodes.grid.querySelectorAll = sel => {
+        if (sel === '.detail details[open]') return [{dataset: {fold: 'done'}}];
+        if (sel === '.ebtn'){ ackLookups++; return [newPinBtn]; }
+        return [];
+      };
+      applyEdit({pin: ['alpha'], group: {}});
+      publishGrid = origPublish;
+      nodes.grid.querySelectorAll = prevQ;
+      out.ackPreservesFocus = newPinBtn.focused === true && ackLookups > 0;
+      out.ackPreservesFolds = sawFolds instanceof Set && sawFolds.has('done');
+      // Tab transfer to a session row survives a deferred poll repaint
+      const D5 = JSON.parse(JSON.stringify(D4));
+      D5.generated_at = '2026-07-01T00:00:00+00:00';
+      const inpS = {tagName: 'INPUT'};
+      document.activeElement = inpS;
+      nodes.grid.contains = x => x === inpS;
+      const D6 = JSON.parse(JSON.stringify(D5));
+      D6.generated_at = '2026-07-02T00:00:00+00:00';
+      applyStatus(D6);
+      const row = {classList: {contains: c => c === 'srow'}, dataset: {sid: 'hermes|r1'}};
+      document.activeElement = row;
+      nodes.grid.contains = x => x === row;
+      const rowFold = {open: false, parentElement: null};
+      const newRow = {classList: {contains: c => c === 'srow'}, dataset: {sid: 'hermes|r1'},
+        disabled: false, closest: sel => sel === 'details' ? rowFold : null,
+        focus(){ newRow.focused = true; }};
+      nodes.grid.querySelectorAll = sel => sel === '.srow' ? [newRow] : [];
+      docL.focusout[0]({relatedTarget: row});
+      await new Promise(r => setTimeout(r, 10));
+      nodes.grid.querySelectorAll = prevQ;
+      out.rowFocusRestored = newRow.focused === true && rowFold.open === true && S.generated_at === D6.generated_at;
+      // a hydrated tab adopts fresh authoritative overrides on a poll
+      apiReady = true; editUnconfirmed = false; editPainted = true;
+      editCfg = {pin: [], group: {'alpha': 'OLD'}};
+      document.activeElement = null;
+      nodes.grid.contains = () => false;
+      fetchImpl = (url, opts) => {
+        if (url === 'status.json') return Promise.reject(new Error('no poll'));
+        return Promise.resolve(resp({pin: [], group: {'alpha': 'NEW'}}));
+      };
+      await poll();
+      out.hydratedRefresh = editCfg.group.alpha === 'NEW' && nodes.grid.innerHTML.includes('>NEW<');
+      // A focused draft defers adoption, not the authority read.
+      const focusDraft = {tagName: 'INPUT'};
+      document.activeElement = focusDraft;
+      nodes.grid.contains = x => x === focusDraft;
+      let overrideReads = 0;
+      fetchImpl = (url, opts) => {
+        if (url === 'status.json') return Promise.reject(new Error('no poll'));
+        overrideReads++;
+        return Promise.resolve(resp({pin: [], group: {'alpha': 'OTHER'}}));
+      };
+      await poll();
+      out.draftDefersAdoption = overrideReads === 1 && editCfg.group.alpha === 'NEW';
+      document.activeElement = null;
+      nodes.grid.contains = () => false;
+      // an in-flight save fences the refresh read
+      overrideReads = 0;
+      const saveP = [];
+      fetchImpl = (url, opts) => {
+        if (opts && opts.method === 'POST') return new Promise(res => saveP.push(res));
+        overrideReads += 1000;
+        return Promise.resolve(resp({pin: [], group: {'alpha': 'STALE'}}));
+      };
+      saveEdit('group', 'alpha', 'KEEP');
+      await tick();
+      await resyncEdit();
+      out.saveFencesRead = saveP.length === 1 && overrideReads === 0 && editCfg.group.alpha === 'NEW';
+      saveP[0](resp({pin: [], group: {'alpha': 'KEEP'}}));
+      await tick();
+      out.saveApplied = editCfg.group.alpha === 'KEEP';
+      // an older publication cannot roll back the acknowledged local edit
+      const D7 = JSON.parse(JSON.stringify(D6));
+      D7.generated_at = '2026-07-03T00:00:00+00:00';
+      D7.overrides = {pin: [], group: {'alpha': 'PREV'}};
+      applyStatus(D7);
+      out.noRollback = nodes.grid.innerHTML.includes('>KEEP<') && !nodes.grid.innerHTML.includes('>PREV<');
+      // Done disclosure keys are scoped per project: a same-project repaint keeps them, a
+      // switch to another project never opens its fold.
+      const tdDemo = {file: '/tmp/alpha/docs/TODO.md', done: 1, open: 0, total: 1, pct: 100,
+        items: [{done: true, text: 'd'}]};
+      const fA = todoList(tdDemo, JSON.stringify(['/tmp/alpha', 'done']));
+      const fB = todoList(tdDemo, JSON.stringify(['/tmp/beta', 'done']));
+      out.doneFoldScoped = fA.includes('&quot;/tmp/alpha&quot;') && !fA.includes('/tmp/beta')
+        && fB.includes('&quot;/tmp/beta&quot;');
+      const dA = {dataset: {fold: JSON.stringify(['/tmp/alpha', 'done'])}, open: false, querySelector: () => null};
+      const dB = {dataset: {fold: JSON.stringify(['/tmp/beta', 'done'])}, open: false, querySelector: () => null};
+      const savedGrid = nodes.grid.innerHTML;
+      nodes.grid.querySelectorAll = sel => sel === '.detail details' ? [dA, dB] : [];
+      publishGrid({html: '<div></div>', count: 'x'}, new Set([JSON.stringify(['/tmp/alpha', 'done'])]));
+      nodes.grid.querySelectorAll = prevQ;
+      nodes.grid.innerHTML = savedGrid;
+      out.switchFoldScoped = dA.open === true && dB.open === false;
+      // Scratch promotion and re-folding carry the selected project and its focus
+      apiReady = true; editUnconfirmed = false; editPainted = true;
+      editCfg = {pin: [], group: {}};
+      S = JSON.parse(JSON.stringify(D));
+      S.generated_at = '2026-08-01T00:00:00+00:00';
+      expanded = '__scratch__';
+      const scrBtn = {tagName: 'BUTTON', classList: {contains: c => c === 'ebtn'},
+        dataset: {name: 'scratchy', key: '/private/tmp/scratchy', action: 'pin'}};
+      document.activeElement = scrBtn;
+      nodes.grid.contains = () => false;
+      const unpinBtn = {classList: {contains: c => c === 'ebtn'},
+        dataset: {name: 'scratchy', key: '/private/tmp/scratchy', action: 'unpin'},
+        disabled: false, focus(){ unpinBtn.focused = true; }};
+      render();  // frame the Scratch source before the direct acknowledgment
+      nodes.grid.querySelectorAll = sel => sel === '.ebtn' ? [unpinBtn] : [];
+      applyEdit({pin: ['scratchy'], group: {}}, {action: 'pin', key: scrBtn.dataset.key, epoch: viewEpoch});
+      out.scratchPromoteCarried = expanded === '/private/tmp/scratchy' && unpinBtn.focused === true
+        && nodes.grid.innerHTML.includes('data-key=\"/private/tmp/scratchy\"');
+      expanded = '/private/tmp/scratchy';
+      const unpinFocus = {tagName: 'BUTTON', classList: {contains: c => c === 'ebtn'},
+        dataset: {name: 'scratchy', key: '/private/tmp/scratchy', action: 'unpin'}};
+      document.activeElement = unpinFocus;
+      const pinBtn2 = {classList: {contains: c => c === 'ebtn'},
+        dataset: {name: 'scratchy', key: '/private/tmp/scratchy', action: 'pin'},
+        disabled: false, focus(){ pinBtn2.focused = true; }};
+      nodes.grid.querySelectorAll = sel => sel === '.ebtn' ? [pinBtn2] : [];
+      applyEdit({pin: [], group: {}}, {action: 'unpin', key: scrBtn.dataset.key, epoch: viewEpoch});
+      nodes.grid.querySelectorAll = prevQ;
+      out.scratchRefoldCarried = expanded === '__scratch__' && pinBtn2.focused === true
+        && nodes.grid.innerHTML.includes('__scratch__');
+      // promotion from a search-matched Scratch fold keeps the destination card mounted
+      const D8 = JSON.parse(JSON.stringify(D));
+      D8.generated_at = '2026-08-02T00:00:00+00:00';
+      D8.projects.push(Object.assign({}, D.projects[0], {name: 'zzz', path: '/private/tmp/zzz'}));
+      S = D8;
+      q.value = 'scratch';
+      expanded = '__scratch__';
+      editCfg = {pin: [], group: {}};
+      apiReady = true; editUnconfirmed = false; editPainted = true;
+      const qBtn = {tagName: 'BUTTON', classList: {contains: c => c === 'ebtn'},
+        dataset: {name: 'zzz', key: '/private/tmp/zzz', action: 'pin'}};
+      document.activeElement = qBtn;
+      nodes.grid.contains = () => false;
+      render();
+      const qUnpin = {classList: {contains: c => c === 'ebtn'},
+        dataset: {name: 'zzz', key: '/private/tmp/zzz', action: 'unpin'},
+        disabled: false, focus(){ qUnpin.focused = true; }};
+      nodes.grid.querySelectorAll = sel => sel === '.ebtn' ? [qUnpin] : [];
+      fetchImpl = (url, opts) => Promise.resolve(resp({pin: ['zzz'], group: {}}));
+      saveEdit('pin', 'zzz', undefined, '/private/tmp/zzz');
+      await tick();
+      nodes.grid.querySelectorAll = prevQ;
+      q.value = '';
+      out.searchPromotionCarried = expanded === '/private/tmp/zzz' && qUnpin.focused === true
+        && nodes.grid.innerHTML.includes('data-key=\"/private/tmp/zzz\"')
+        && nodes.grid.innerHTML.includes('data-action=\"unpin\"');
+      // an explicit search/filter change clears the handoff exception
+      q.value = 'nomatch-zzz';
+      nodes.q.__l.input[0]();
+      out.handoffClearedOnSearch = !nodes.grid.innerHTML.includes('/private/tmp/zzz')
+        && nodes.count.textContent.includes('0 of');
+      // ordinary expanded cards still obey search and state filters (no handoff in progress)
+      S = JSON.parse(JSON.stringify(D));
+      S.generated_at = '2026-08-03T00:00:00+00:00';
+      expanded = '/tmp/alpha';
+      viewChanged();
+      q.value = 'nomatch-zzz';
+      render();
+      out.filterStillHides = !nodes.grid.innerHTML.includes('data-key=\"/tmp/alpha\"')
+        && nodes.count.textContent.includes('0 of');
+      q.value = '';
+      // a held Unpin acknowledgment must not recreate the reveal after a search change
+      S = JSON.parse(JSON.stringify(D));
+      S.generated_at = '2026-08-04T00:00:00+00:00';
+      apiReady = true; editUnconfirmed = false; editPainted = true;
+      editCfg = {pin: ['scratchy'], group: {}};
+      expanded = '/private/tmp/scratchy';
+      document.activeElement = {tagName: 'BUTTON', classList: {contains: c => c === 'ebtn'},
+        dataset: {name: 'scratchy', key: '/private/tmp/scratchy', action: 'unpin'}};
+      nodes.grid.contains = () => false;
+      q.value = '';
+      viewChanged();
+      render();
+      let heldAck = null;
+      fetchImpl = (url, opts) => {
+        if (opts && opts.method === 'POST') return new Promise(res => { heldAck = res; });
+        return Promise.resolve(resp({pin: [], group: {}}));
+      };
+      saveEdit('unpin', 'scratchy', undefined, '/private/tmp/scratchy');
+      await tick();
+      q.value = 'nomatch-zzz';
+      nodes.q.__l.input[0]();
+      out.heldAckSearchHidden = nodes.count.textContent.includes('0 of');
+      heldAck(resp({pin: [], group: {}}));
+      await tick();
+      out.heldAckSearchStaysHidden = nodes.count.textContent.includes('0 of')
+        && !nodes.grid.innerHTML.includes('__scratch__');
+      q.value = '';
+      // ...and after a state-filter change, even with an unrelated running Scratch member
+      const D9 = JSON.parse(JSON.stringify(D));
+      D9.generated_at = '2026-08-05T00:00:00+00:00';
+      D9.projects.push(Object.assign({}, D.projects[0], {name: 'other', path: '/private/tmp/other-p', running: 1}));
+      S = D9;
+      editCfg = {pin: ['scratchy'], group: {}};
+      expanded = '/private/tmp/scratchy';
+      listFilter.value = 'all';
+      viewChanged();
+      render();
+      let heldAck2 = null;
+      fetchImpl = (url, opts) => {
+        if (opts && opts.method === 'POST') return new Promise(res => { heldAck2 = res; });
+        return Promise.resolve(resp({pin: [], group: {}}));
+      };
+      saveEdit('unpin', 'scratchy', undefined, '/private/tmp/scratchy');
+      await tick();
+      listFilter.value = 'running';
+      q.value = 'nomatch-zzz';
+      nodes.listFilter.__l.change[0]();
+      heldAck2(resp({pin: [], group: {}}));
+      await tick();
+      out.heldAckStateFilterHidden = foldedRevealKey === null
+        && !nodes.grid.innerHTML.includes('__scratch__')
+        && nodes.count.textContent.includes('0 of');
+      listFilter.value = 'all';
+      q.value = '';
+      viewChanged();
+      render();
+      // state-filter-only held ack (no search change) also stays hidden
+      S = JSON.parse(JSON.stringify(D));
+      S.generated_at = '2026-08-06T00:00:00+00:00';
+      editCfg = {pin: ['scratchy'], group: {}};
+      expanded = '/private/tmp/scratchy';
+      q.value = '';
+      listFilter.value = 'all';
+      viewChanged();
+      render();
+      let heldAck3 = null;
+      fetchImpl = (url, opts) => {
+        if (opts && opts.method === 'POST') return new Promise(res => { heldAck3 = res; });
+        return Promise.resolve(resp({pin: [], group: {}}));
+      };
+      saveEdit('unpin', 'scratchy', undefined, '/private/tmp/scratchy');
+      await tick();
+      listFilter.value = 'running';
+      nodes.listFilter.__l.change[0]();
+      heldAck3(resp({pin: [], group: {}}));
+      await tick();
+      out.heldAckStateOnlyHidden = foldedRevealKey === null
+        && !nodes.grid.innerHTML.includes('__scratch__')
+        && nodes.count.textContent.includes('0 of');
+      listFilter.value = 'all';
+      viewChanged();
+      render();
+      // a deferred status paint carries the original action epoch (held ack + pointer + poll)
+      S = JSON.parse(JSON.stringify(D));
+      S.generated_at = '2026-08-07T00:00:00+00:00';
+      editCfg = {pin: ['scratchy'], group: {}};
+      expanded = '/private/tmp/scratchy';
+      q.value = '';
+      viewChanged();
+      render();
+      let heldAck4 = null;
+      fetchImpl = (url, opts) => {
+        if (opts && opts.method === 'POST') return new Promise(res => { heldAck4 = res; });
+        return Promise.resolve(resp({pin: [], group: {}}));
+      };
+      saveEdit('unpin', 'scratchy', undefined, '/private/tmp/scratchy');
+      await tick();
+      q.value = 'nomatch-zzz';
+      nodes.q.__l.input[0]();
+      winL.pointerdown[0]();
+      const D10 = JSON.parse(JSON.stringify(D));
+      D10.generated_at = '2026-08-08T00:00:00+00:00';
+      applyStatus(D10);
+      heldAck4(resp({pin: [], group: {}}));
+      await tick();
+      winL.pointerup[0]();
+      await new Promise(r => setTimeout(r, 10));
+      out.deferredAckHidden = nodes.count.textContent.includes('0 of')
+        && !nodes.grid.innerHTML.includes('__scratch__');
+      q.value = '';
+      viewChanged();
+      render();
+      // a background poll's unpin (another client) never grants a reveal
+      S = JSON.parse(JSON.stringify(D));
+      S.generated_at = '2026-08-09T00:00:00+00:00';
+      apiReady = true; editUnconfirmed = false; editPainted = true;
+      editCfg = {pin: ['scratchy'], group: {}};
+      expanded = '/private/tmp/scratchy';
+      q.value = 'nomatch-zzz';
+      viewChanged();
+      render();
+      fetchImpl = (url, opts) => {
+        if (url === 'status.json') return Promise.reject(new Error('no poll'));
+        return Promise.resolve(resp({pin: [], group: {}}));
+      };
+      await poll();
+      out.backgroundUnpinHidden = nodes.count.textContent.includes('0 of')
+        && !nodes.grid.innerHTML.includes('__scratch__')
+        && foldedRevealKey === null;
+      q.value = '';
+      viewChanged();
+      render();
+      // an unrelated eligible Scratch member cannot grant a reveal for the unpinned project
+      const D11 = JSON.parse(JSON.stringify(D));
+      D11.generated_at = '2026-08-10T00:00:00+00:00';
+      D11.projects.push(Object.assign({}, D.projects[0], {name: 'other', path: '/private/tmp/other-p', running: 1}));
+      S = D11;
+      editCfg = {pin: ['scratchy'], group: {}};
+      expanded = '/private/tmp/scratchy';
+      listFilter.value = 'running';       // moving project (idle) fails the state filter
+      q.value = 'zzznomatch';             // eligible running sibling 'other' fails the search
+      viewChanged();
+      render();
+      fetchImpl = (url, opts) => Promise.resolve(resp({pin: [], group: {}}));
+      saveEdit('unpin', 'scratchy', undefined, '/private/tmp/scratchy');
+      await tick();
+      out.unrelatedNoReveal = foldedRevealKey === '/private/tmp/scratchy'
+        && !nodes.grid.innerHTML.includes('__scratch__')
+        && !nodes.grid.innerHTML.includes('/private/tmp/scratchy')
+        && nodes.count.textContent.includes('0 of');
+      listFilter.value = 'all';
+      q.value = '';
+      viewChanged();
+      render();
+      // a recovery read after a failed POST never grants a reveal (another client's pin)
+      S = JSON.parse(JSON.stringify(D8));
+      S.generated_at = '2026-08-11T00:00:00+00:00';
+      apiReady = true; editUnconfirmed = false; editPainted = true;
+      editCfg = {pin: [], group: {}};
+      expanded = '__scratch__';
+      q.value = 'scratch';
+      viewChanged();
+      document.activeElement = {tagName: 'BUTTON', classList: {contains: c => c === 'ebtn'},
+        dataset: {name: 'zzz', key: '/private/tmp/zzz', action: 'pin'}};
+      nodes.grid.contains = () => false;
+      render();
+      fetchImpl = (url, opts) => {
+        if (opts && opts.method === 'POST') return Promise.resolve({ok: false, status: 500, json: async () => ({})});
+        return Promise.resolve(resp({pin: ['zzz'], group: {}}));
+      };
+      saveEdit('pin', 'zzz', undefined, '/private/tmp/zzz');
+      await tick();
+      out.recoveryNoReveal = lastRevealCtx === null
+        && !nodes.grid.innerHTML.includes('data-key=\"/private/tmp/zzz\"');
+      q.value = '';
+      viewChanged();
+      render();
+      // ack context is consumed by its first paint even when the selected project vanished
+      S = JSON.parse(JSON.stringify(D));
+      S.generated_at = '2026-08-12T00:00:00+00:00';
+      editCfg = {pin: ['scratchy'], group: {}};
+      expanded = '/private/tmp/scratchy';
+      q.value = 'nomatch-zzz';
+      viewChanged();
+      render();
+      let heldAck6 = null;
+      fetchImpl = (url, opts) => {
+        if (opts && opts.method === 'POST') return new Promise(res => { heldAck6 = res; });
+        return Promise.resolve(resp({pin: [], group: {}}));
+      };
+      saveEdit('unpin', 'scratchy', undefined, '/private/tmp/scratchy');
+      await tick();
+      const S2 = JSON.parse(JSON.stringify(D));
+      S2.generated_at = '2026-08-13T00:00:00+00:00';
+      S2.projects = S2.projects.filter(p => p.name !== 'scratchy');
+      applyStatus(S2);                          // selected project removed from the snapshot
+      heldAck6(resp({pin: [], group: {}}));     // ack paints with no move
+      await tick();
+      out.firstPaintConsumed = lastRevealCtx === null;
+      const S3 = JSON.parse(JSON.stringify(D));
+      S3.generated_at = '2026-08-14T00:00:00+00:00';
+      applyStatus(S3);                          // project reintroduced later
+      await tick();
+      out.ackCtxConsumed = lastRevealCtx === null
+        && !nodes.grid.innerHTML.includes('__scratch__')
+        && nodes.count.textContent.includes('0 of');
+      q.value = '';
+      viewChanged();
+      render();
+      listFilter.value = 'all';
+      q.value = '';
+      viewChanged();
+      render();
+      // Unfiltered recovery must adopt the pin without following it.
+      S = D8; expanded = SCRATCH_KEY; document.activeElement = qBtn;
+      applyEdit({pin: [], group: {}});
+      qUnpin.focused = false;
+      nodes.grid.querySelectorAll = sel => sel === '.ebtn' ? [qUnpin] : [];
+      fetchImpl = (url, opts) => Promise.resolve(opts && opts.method === 'POST'
+        ? {ok: false, status: 500} : resp({pin: ['zzz'], group: {}}));
+      saveEdit('pin', 'zzz', undefined, qBtn.dataset.key);
+      await tick();
+      nodes.grid.querySelectorAll = prevQ;
+      out.recoveryStayed = expanded === SCRATCH_KEY && !qUnpin.focused
+        && modelHasIn(model, 'projects', qBtn.dataset.key);
+      expanded = qBtn.dataset.key; document.activeElement = qUnpin;
+      render();
+      applyEdit({pin: [], group: {}});
+      out.backgroundStayed = expanded === qBtn.dataset.key;
+      let pollDay = 14;
+      const pollSnapshot = data => applyStatus({...data,
+        generated_at: `2026-08-${++pollDay}T00:00:00+00:00`});
+      for (const action of ['pin', 'unpin']){
+        const pinning = action === 'pin', key = qBtn.dataset.key;
+        q.value = pinning ? 'scratch' : 'nomatch-zzz';
+        viewChanged();
+        expanded = pinning ? SCRATCH_KEY : key;
+        document.activeElement = pinning ? qBtn : qUnpin;
+        const ctx = {action, key, epoch: viewEpoch};
+        const cfg = {pin: pinning ? ['zzz'] : [], group: {}};
+        const reveal = () => pinning ? pinnedRevealKey : foldedRevealKey;
+        S = D; render();  // zzz absent from the previous frame
+        S = D8; applyEdit(cfg, ctx);
+        out[action + 'Missing'] = reveal() === null && nodes.count.textContent.startsWith(pinning ? '1 of' : '0 of');
+        expanded = pinning ? SCRATCH_KEY : key;
+        applyEdit({pin: pinning ? [] : ['zzz'], group: {}});
+        applyEdit(cfg, ctx);
+        const granted = reveal() === key;
+        S = D; render();
+        const expired = reveal() === null;
+        S = D8; render();
+        out[action + 'Expired'] = granted && expired && !nodes.grid.innerHTML.includes(key);
+        const destination = pinning ? key : SCRATCH_KEY;
+        expanded = pinning ? SCRATCH_KEY : key;
+        applyEdit({pin: pinning ? [] : ['zzz'], group: {}});
+        applyEdit(cfg, ctx);
+        const followed = reveal() === key && expanded === destination;
+        const omitted = pollSnapshot(D) && expanded === null;
+        q.value = ''; viewChanged();
+        const restored = pollSnapshot(D8);
+        out[action + 'Collapsed'] = followed && omitted && restored && expanded === null
+          && nodes.grid.innerHTML.includes(`data-key="${destination}"`)
+          && !nodes.grid.innerHTML.includes('role="region"');
+
+        // Repeat the handoff, then explicitly close and reopen the same tile.
+        expanded = pinning ? SCRATCH_KEY : key;
+        applyEdit({pin: pinning ? [] : ['zzz'], group: {}});
+        applyEdit(cfg, {action, key, epoch: viewEpoch});
+        const handed = reveal() === key && expanded === destination;
+        const tile = {dataset: {key: destination}, closest: sel => sel === '.tile' ? tile : null};
+        const clickTile = () => nodes.grid.__l.click.forEach(fn => fn({target: tile}));
+        clickTile();
+        const closed = expanded === null;
+        clickTile();
+        const selected = expanded === destination && pollSnapshot(D);
+        const returned = pollSnapshot(D8);
+        out[action + 'Selected'] = handed && closed && selected && returned && expanded === destination
+          && nodes.grid.innerHTML.includes('role="region"');
+      }
+      // The last click independently selected Scratch. Leave no folded sibling.
+      const empty = {...D, projects: D.projects.filter(p => p.name === 'alpha')};
+      const sole = {...D8, projects: D8.projects.filter(p => p.name !== 'scratchy')};
+      const scratchMounted = () => nodes.grid.innerHTML.includes('data-key="__scratch__"');
+      const scratchOpen = () => nodes.grid.innerHTML.includes('aria-label="Scratch details"');
+      out.scratchEmpty = pollSnapshot(sole) && model.scratchProjects.length === 1 && scratchOpen()
+        && pollSnapshot(empty) && expanded === SCRATCH_KEY && !scratchMounted() && !scratchOpen();
+      out.scratchReturned = pollSnapshot(sole) && expanded === SCRATCH_KEY && scratchMounted() && scratchOpen();
+      document.activeElement = qBtn;
+      applyEdit({pin: ['zzz'], group: {}});
+      out.backgroundPromotion = expanded === SCRATCH_KEY && !scratchMounted();
+      console.log(JSON.stringify(out));
+    })();'''
+    out = json.loads(subprocess.check_output(['node', '-e', js, json.dumps(data)]))
+    assert out['scratchInProjects'] and out['scratchFolded'] == 0 and out['alphaGroup'] == 'A'
+    assert out['renderPinned'] and out['gridGroup'] and out['unpinRender'] and out['btnAction']
+    assert out['firstOnly'] and out['secondIssued']
+    assert out['afterFirst'] == {'pin': ['alpha'], 'group': {}}
+    assert out['afterBoth'] == {'pin': ['alpha'], 'group': {'alpha': 'B'}} and out['failKeeps']
+    assert out['boundAction']
+    assert out['focusRenderHeld'] and out['focusFlushed']
+    assert out['deferredRenderHeld'] and out['deferredPollHeld'] and out['flushed']
+    assert out['reconcilePosted'] and out['reconcileGet'] and out['reconcileApplied']
+    assert out['reconcileFenced'] and out['queuedAfterReconcile']
+    assert out['unchangedHeld'] and out['unchangedFlushPainted']
+    assert out['escapeClosed'] and out['escapeNoSave']
+    assert out['staticReadOnly'] and out['editableWhenReady']
+    assert out['unconfirmed'] and out['disabledWhenUnconfirmed'] and out['guarded'] and out['recovered']
+    assert all(out['authorityLost']), out['authorityLost']
+    interaction = {k: out[k] for k in ('focusFresh', 'focusLost', 'pressLost', 'pressHeads', 'pressFlush', 'pressClick')}
+    assert all(interaction.values()), interaction
+    assert out['pressSections'] == [[True, True], [True, True]], out['pressSections']
+    assert out['lineHeads'] == [True, True], out['lineHeads']
+    assert all(out['authorityBack']), out['authorityBack']
+    assert out['failedReadFenced'] and out['latestSaved']
+    assert out['resyncSingle'] and out['resyncApplied']
+    assert out['invalidCfg'] and out['partialIgnored']
+    assert out['guardUntilPainted'] and out['paintedAllows']
+    assert out['initial409'] and out['hydrateRetried']
+    assert out['publishedField']
+    assert out['readFence'] and out['readFenceApplied']
+    assert out['malformedReconcileBlocks']
+    assert out['validCfgEdges']
+    assert out['lockedToPublished'] and out['flashHeldUntilPaint'] and out['flashClearedOnPaint']
+    assert out['draftAdmitted'] and out['draftPosted']
+    assert out['pendingGenFence']
+    assert out['ownGroupOnly']
+    assert out['protoSizeParity']
+    assert out['focusDeferred'] and out['focusRestored']
+    assert out['ackPreservesFocus'] and out['ackPreservesFolds']
+    assert out['rowFocusRestored']
+    assert out['hydratedRefresh'] and out['draftDefersAdoption']
+    assert out['saveFencesRead'] and out['saveApplied']
+    assert out['noRollback']
+    assert out['doneFoldScoped'] and out['switchFoldScoped']
+    assert out['scratchPromoteCarried'] and out['scratchRefoldCarried']
+    assert out['searchPromotionCarried']
+    assert out['handoffClearedOnSearch'] and out['filterStillHides']
+    assert out['heldAckSearchHidden'] and out['heldAckSearchStaysHidden']
+    assert out['heldAckStateFilterHidden']
+    assert out['heldAckStateOnlyHidden'] and out['deferredAckHidden']
+    assert out['backgroundUnpinHidden'] and out['unrelatedNoReveal']
+    assert out['recoveryNoReveal'] and out['ackCtxConsumed']
+    failed = [k for k in ('firstPaintConsumed', 'recoveryStayed', 'backgroundStayed',
+                          'scratchEmpty', 'scratchReturned', 'backgroundPromotion',
+                          'pinMissing', 'unpinMissing', 'pinExpired', 'unpinExpired',
+                          'pinCollapsed', 'unpinCollapsed', 'pinSelected', 'unpinSelected') if not out[k]]
+    assert not failed, failed
+
+
+def test_load_overrides_replaces_pin_and_group():
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / 'overrides.json'
+        p.write_text(json.dumps({'pin': ['b'], 'group': {'b': 'G'}}))
+        out = collect.load_overrides(p)
+        assert out == {'pin': ['b'], 'group': {'b': 'G'}}
+        assert collect.load_overrides(Path(d) / 'missing.json') is None
 
 
 def test_load_sites_reads_sites_json():

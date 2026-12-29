@@ -63,8 +63,18 @@
   .tile .tart .ico.emo{font-size:46px;line-height:1;display:inline-flex;align-items:center;justify-content:center;background:transparent}
   .tile .tfoot{display:flex;align-items:center;justify-content:space-between;width:100%;gap:6px;padding:0 2px;min-height:12px}
   .tile .tstat.pct{color:var(--hermes)}
-  .tile .pin{position:absolute;top:8px;right:8px;font-size:10px;line-height:1;opacity:.85}
+  .tile .pin{position:absolute;top:8px;right:8px;font-size:10px;line-height:1;opacity:.85;pointer-events:none}
+  .cedit{display:flex;gap:8px;align-items:center;margin:8px 0 2px}
+  .ebtn{background:var(--card-h);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:4px 9px;font-size:11.5px;cursor:pointer}
+  .ebtn:hover{border-color:#4c6fa8}
+  .ebtn:disabled,.einput:disabled{opacity:.45;cursor:default}
+  .ebtn:disabled:hover{border-color:var(--line)}
+  .einput{background:#0e131c;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:4px 8px;font-size:11.5px;width:150px}
+  #flash{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#1b2434;border:1px solid var(--line);
+    color:var(--text);font-size:12px;padding:7px 13px;border-radius:9px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:50}
+  #flash.show{opacity:1}
   .ghead{grid-column:1/-1;color:var(--muted);font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;margin-top:8px}
+  .ghead.stale{visibility:hidden}
   .spark{display:flex;align-items:flex-end;gap:3px;height:22px;padding:2px 0}
   .sbar{display:block;width:7px;border-radius:2px;background:var(--bar)}
   .tile .tstat{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums;
@@ -193,7 +203,8 @@
     <span class="count" id="count"></span>
   </div>
 
-  <div class="grid" id="grid"></div>
+  <div id="flash" role="status"></div>
+<div class="grid" id="grid"></div>
 
   <footer>
     <span><b>dot</b> green = worked on in the last 15 min (estimated)</span>
@@ -383,9 +394,213 @@ function buildHeader(S, T){
   return {sub, chips, errors};
 }
 
+let editCfg = {pin: [], group: {}};
+let apiReady = false, editUnconfirmed = false, editPainted = false, clearFlashOnPaint = false;
+let saveIssued = 0, savesInFlight = 0, saveChain = Promise.resolve();
+// Validated API state applied (apiReady) and not stale (unconfirmed); controls are only
+// actionable while the mounted DOM was painted enabled from that validated state.
+function editStateReady(){ return apiReady && !editUnconfirmed; }
+function canEdit(){ return editStateReady() && editPainted; }
+function editGroupOf(name){
+  const g = editCfg && editCfg.group;
+  return (g && Object.prototype.hasOwnProperty.call(g, name)) ? g[name] : '';
+}
+function validUtf16(s){
+  for (let i = 0; i < s.length; i++){
+    const cp = s.charCodeAt(i);
+    if (cp >= 0xD800 && cp <= 0xDBFF){
+      const nx = s.charCodeAt(i + 1);
+      if (!(nx >= 0xDC00 && nx <= 0xDFFF)) return false;
+      i++;
+    } else if (cp >= 0xDC00 && cp <= 0xDFFF) return false;
+  }
+  return true;
+}
+function cpLen(s){ return Array.from(s).length; }
+// Mirror serve.clean(): only pin+group, code-point lengths, Unicode scalar values, and the
+// same canonical compact UTF-8 byte cap.
+function validEditCfg(c){
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return false;
+  const keys = Object.keys(c);
+  if (keys.length !== 2 || !Object.prototype.hasOwnProperty.call(c, 'pin')
+      || !Object.prototype.hasOwnProperty.call(c, 'group')) return false;
+  if (!Array.isArray(c.pin) || c.pin.length > 500) return false;
+  for (const x of c.pin){
+    if (typeof x !== 'string' || !x || !validUtf16(x) || cpLen(x) > 200) return false;
+  }
+  if (!c.group || typeof c.group !== 'object' || Array.isArray(c.group)) return false;
+  const g = Object.create(null);   // preserves an own '__proto__' key in the byte count
+  let count = 0;
+  for (const k of Object.keys(c.group)){
+    const v = c.group[k];
+    count++;
+    if (count > 500) return false;
+    if (typeof v !== 'string' || !k || !validUtf16(k) || !validUtf16(v)) return false;
+    if (cpLen(k) > 200 || cpLen(v) > 200) return false;
+    if (v) g[k] = v;
+  }
+  const size = new TextEncoder().encode(JSON.stringify({pin: c.pin, group: g})).length;
+  return size <= 64 * 1024;
+}
+function clearFlash(){
+  const el = document.getElementById('flash');
+  if (el) el.classList.remove('show');
+  clearTimeout(flash._t);
+}
+// The API's pin/group is authoritative once reachable: apply it to fresh snapshot copies
+// BEFORE scratch/pinned classification and grouping, on every build/render/toggle.
+function projectOverrides(projects){
+  if (!editStateReady()) return projects;
+  for (const p of projects){
+    const i = Array.isArray(editCfg.pin) ? editCfg.pin.indexOf(p.name) : -1;
+    if (i >= 0) p.pin = i; else delete p.pin;
+    const g = (editCfg.group && Object.prototype.hasOwnProperty.call(editCfg.group, p.name)) ? editCfg.group[p.name] : '';
+    if (g) p.group = g; else delete p.group;
+  }
+  return projects;
+}
+function applyEdit(next, ctx){
+  editCfg = next;
+  apiReady = true;
+  editUnconfirmed = false;   // the warning is cleared by the next paint, not before it
+  lastRevealCtx = ctx || null;
+  render();
+}
+// Startup hydration uses the same single-flight, sequence-fenced read admission as recovery.
+function loadEditCfg(){ return resyncEdit(); }
+function saveEdit(action, name, value, key){
+  const issued = ++saveIssued;
+  // Local pin/unpin action context: only this exact action may grant a handoff reveal.
+  const ctx = (action === 'pin' || action === 'unpin')
+    ? {action: action, key: key || '', epoch: viewEpoch} : null;
+  savesInFlight++;
+  // Mutations are sent one at a time in user-action order, so the server applies them in
+  // that order and responses can never overwrite each other out of sequence.
+  saveChain = saveChain.then(async () => {
+    try {
+      try {
+        const r = await fetch('api/overrides', {method: 'POST',
+          headers: {'Content-Type': 'application/json', 'X-Requested-With': 'agent-dashboard'},
+          body: JSON.stringify({action: action, name: name, value: value})});
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const cfg = await r.json();
+        if (!validEditCfg(cfg)) throw new Error('invalid config response');
+        applyEdit(cfg, ctx);
+        flash('saved — next publish (≤2 min) keeps it');
+      } catch (e) {
+        flash('save failed: ' + e.message);
+        await reconcileEdit(issued);
+      }
+    } finally {
+      savesInFlight--;
+    }
+  });
+}
+// A failed POST may still have committed (lost response); adopt the server's state from an
+// authoritative read, retrying briefly, but never clobber a newer queued action's answer.
+async function reconcileEdit(issued){
+  for (let attempt = 0; attempt < 2; attempt++){
+    try {
+      const r = await fetch('api/overrides', {cache: 'no-store'});
+      if (r.ok){
+        const cfg = await r.json();
+        if (saveIssued !== issued) return true;   // a newer action owns the outcome
+        // A recovery read is not proof that THIS local mutation committed; never reveal.
+        if (validEditCfg(cfg)){ applyEdit(cfg, null); return true; }
+      }
+    } catch (e) { /* retry below */ }
+    await new Promise(res => setTimeout(res, 150));
+  }
+  if (saveIssued === issued && !editUnconfirmed){
+    // Outcome unknown and no authoritative read yet: stop trusting the local edit state.
+    editUnconfirmed = true;
+    editPainted = false;
+    clearFlashOnPaint = true;
+    flash('save unconfirmed — retrying…', true);
+    lockEditorToPublished();
+    render();
+  }
+  return false;
+}
+// Immediately make the mounted controls read-only and show the published projection.
+function publishedGroup(name){
+  const q = (S && Array.isArray(S.projects)) ? S.projects.find(x => x.name === name) : null;
+  return (q && typeof q.group === 'string') ? q.group : '';
+}
+function lockEditorToPublished(){
+  if (!grid || !grid.querySelectorAll) return;
+  for (const inp of grid.querySelectorAll('.einput')){
+    inp.disabled = true;
+    inp.value = publishedGroup(inp.dataset.name);
+  }
+  // Keep the pressed DOM nodes mounted until the deferred full paint.
+  const projects = S?.projects || [];
+  const pinned = projects.filter(p => typeof p.pin === 'number' && p.pin >= 0);
+  const pinnedKeys = new Set(pinned.map(keyOf));
+  const heads = grid.querySelectorAll('.ghead');
+  if (heads.length && S){
+    const {groupKeys, showPinned} = gridSections(buildProjects(S).projects);
+    const headings = new Set(groupKeys.map(group => sectionId('group', group)));
+    if (showPinned) headings.add(sectionId('pinned'));
+    for (const head of heads){
+      const {sid, kind, group} = head.dataset;
+      if (!headings.has(sid ?? sectionId(kind, group))) head.classList.add('stale');
+    }
+  }
+  for (const b of grid.querySelectorAll('.ebtn')){
+    const on = pinned.some(p => p.name === b.dataset.name);
+    b.disabled = true;
+    b.textContent = on ? 'Unpin' : 'Pin';
+    b.dataset.action = on ? 'unpin' : 'pin';
+  }
+  for (const tile of grid.querySelectorAll('.tile[data-key]')){
+    const on = pinnedKeys.has(tile.dataset.key);
+    tile.classList.toggle('has-pin', on);
+    const marker = tile.querySelector('.pin');
+    if (!on && marker) marker.remove();
+    if (on && !marker) tile.insertAdjacentHTML('beforeend', pinMarker);
+  }
+}
+function loseApiAuthority(){
+  apiReady = false;
+  editUnconfirmed = false;
+  editPainted = false;
+  lastRevealCtx = null;
+  lockEditorToPublished();   // render may be deferred during interaction
+  render();
+}
+let resyncBusy = false, resyncSeq = 0;
+async function resyncEdit(){
+  // Single-flight; a read never runs or lands while a local save is in flight.
+  if (resyncBusy || savesInFlight > 0) return;
+  resyncBusy = true;
+  const seq = ++resyncSeq;
+  const issued = saveIssued;
+  try {
+    let cfg = null;
+    try {
+      const r = await fetch('api/overrides', {cache: 'no-store'});
+      if (r.ok) cfg = await r.json();
+    } catch (e) { /* fence failed reads just like successful ones */ }
+    if (seq !== resyncSeq || issued !== saveIssued || savesInFlight > 0) return;
+    if (!validEditCfg(cfg)) return loseApiAuthority();
+    if (editStateReady() && (pointerDown || editorBusy() || JSON.stringify(cfg) === JSON.stringify(editCfg))) return;
+    applyEdit(cfg, null);   // background read: may update pin state, never grants a handoff
+  } finally { resyncBusy = false; }
+}
+function flash(msg, sticky){
+  const el = document.getElementById('flash');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(flash._t);
+  if (!sticky) flash._t = setTimeout(() => el.classList.remove('show'), 3000);
+}
+
 function buildProjects(S){
-  const allProjects = S.projects.map(p => ({ ...p, windowDays:S.window_days }));
+  const allProjects = projectOverrides(S.projects.map(p => ({ ...p, windowDays:S.window_days })));
   for (const p of allProjects){
+    if (typeof p.group !== 'string') p.group = '';
     p.subs = []; p.primary = [];
     for (const s of p.hermes) (s.source === 'subagent' ? p.subs : p.primary).push({...s, harness:'hermes'});
     for (const s of p.codex) (s.subagent ? p.subs : p.primary).push({...s, harness:'codex'});
@@ -483,7 +698,7 @@ function cleanMd(s){
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/`([^`]+)`/g, '$1');
 }
-function todoList(td){
+function todoList(td, foldKey = 'done'){
   const items = td.items || [];
   const open = items.filter(i => !i.done);
   const done = items.filter(i => i.done);
@@ -499,7 +714,7 @@ function todoList(td){
     <div class="blocklabel">To do · ${td.open} left of ${td.total}${td.file ? `<span class="tfile">${esc(String(td.file).split('/').slice(-2).join('/'))}</span>` : ''}</div>
     ${td.items_truncated || td.total > items.length ? `<div class="more">Showing only the first ${items.length} of ${td.total} items</div>` : ''}
     <div class="todo-list">${openHtml}</div>
-    ${done.length ? `<details class="subs done-list" data-fold="done"><summary>${td.done} done</summary>${done.map(item).join('')}</details>` : ''}
+    ${done.length ? `<details class="subs done-list" data-fold="${esc(foldKey)}"><summary>${td.done} done</summary>${done.map(item).join('')}</details>` : ''}
   </div>`;
 }
 
@@ -558,6 +773,9 @@ function sparkHtml(p){
 function detailHtml(p){
   const td = p.todo || {};
   const hasList = td.file && td.pct != null;
+  const ready = editStateReady();
+  const gval = ready ? editGroupOf(p.name) : (p.group || '');
+  const dis = ready ? '' : ' disabled';
   const todoBlock = hasList
     ? `<div class="dbar"><i style="width:${td.pct}%"></i></div>
        <div class="todosub"><span>${td.done} done · ${td.open} left</span><span>${esc(ago(p.last_at))}</span></div>`
@@ -575,7 +793,11 @@ function detailHtml(p){
         ${hasList ? `<div class="v pct">${td.pct}<small>%</small></div>` : ''}
         <div class="k">${p.running ? '<span style="color:var(--run)">running</span>' : p.last_at ? 'last ' + esc(ago(p.last_at)) : ''}</div>
       </div>
-    </div>${todoBlock}${sparkHtml(p)}${sessionInfo(p)}${todoList(td)}`;
+    </div>
+    <div class="cedit">
+      <button class="ebtn" data-name="${esc(p.name)}" data-key="${esc(keyOf(p))}" data-action="${typeof p.pin === 'number' && p.pin >= 0 ? 'unpin' : 'pin'}"${dis}>${typeof p.pin === 'number' && p.pin >= 0 ? 'Unpin' : 'Pin'}</button>
+      <input class="einput" data-name="${esc(p.name)}" placeholder="group…" value="${esc(gval)}"${dis}>
+    </div>${todoBlock}${sparkHtml(p)}${sessionInfo(p)}${todoList(td, JSON.stringify([keyOf(p), 'done']))}`;
 }
 
 function scratchDetailHtml(scratchProjects, scratchTile){
@@ -586,6 +808,7 @@ function scratchDetailHtml(scratchProjects, scratchTile){
         <span class="scratch-name">${esc(displayName(p))}</span>
         <span class="scratch-path" title="${esc(p.path)}">${esc(pathTail(p.path))}</span>
         ${p.running ? '<span class="st running">running</span>' : ''}
+        <button class="ebtn" data-name="${esc(p.name)}" data-key="${esc(keyOf(p))}" data-action="pin"${editStateReady() ? '' : ' disabled'}>Pin</button>
       </div>
       ${sparkHtml(p)}${sessionInfo(p, seq)}
     </div>`).join('');
@@ -611,6 +834,7 @@ function scratchTileHtml(scratchProjects, scratchTile){
 }
 
 const keyOf = p => p.path || p.name;
+const pinMarker = '<span class="pin" aria-hidden="true" title="pinned">📌</span>';
 
 function tileHtml(p){
   const td = p.todo || {};
@@ -621,7 +845,7 @@ function tileHtml(p){
   return `<button class="tile ${p.running ? 'run' : ''} ${isOpen ? 'open' : ''} ${isPinned ? 'has-pin' : ''}" data-key="${esc(keyOf(p))}" aria-expanded="${isOpen}" title="${esc(p.name)}">
     <span class="name">${esc(displayName(p))}</span>
     <span class="tart">${iconTag(p, 'ico')}</span>
-    ${typeof p.pin === 'number' && p.pin >= 0 ? '<span class="pin" aria-hidden="true" title="pinned">📌</span>' : ''}
+    ${isPinned ? pinMarker : ''}
     <span class="tfoot"><span class="tstat ${hasList ? 'pct' : ''}">${stat}</span><span class="dot" title="${p.running ? 'running' : 'idle'}"></span></span>
   </button>`;
 }
@@ -631,9 +855,28 @@ const q = document.getElementById('q');
 const sortSel = document.getElementById('sort');
 const listFilter = document.getElementById('listFilter');
 let expanded = null;
+// Unlike a filter reveal, handoff ownership lasts until selection or membership changes.
+let handoff = null;
 let openSid = null;
+// Handoff-only visibility: a project just promoted out of Scratch (or the Scratch detail
+// just re-mounted by an unpin) stays mounted even if the active search/filter would hide
+// it. The reveal is bound to the moved project and to the search/filter/selection epoch
+// captured when that action was initiated; any explicit view change invalidates it.
+let pinnedRevealKey = null, foldedRevealKey = null, revealEpoch = -1;
+let viewEpoch = 0, lastRevealCtx = null;
+function viewChanged(){
+  viewEpoch++;
+  pinnedRevealKey = null;
+  foldedRevealKey = null;
+  revealEpoch = -1;
+}
 
-function buildGrid({projects, scratchProjects: allScratch}){
+function sectionId(kind, group = ''){
+  if (kind === 'pinned') return 'pinned';
+  // HTML normalizes line breaks. Encode UTF-16 units, including lone surrogates.
+  return 'group:' + group.split('').map(c => c.charCodeAt(0).toString(16)).join('-');
+}
+function gridSections(projects){
   const term = (q.value || '').trim().toLowerCase();
   const lf = listFilter.value;
   const passList = p => {
@@ -647,6 +890,11 @@ function buildGrid({projects, scratchProjects: allScratch}){
     return true;
   };
   let list = projects.filter(p => matchesTerm(p, term) && passList(p));
+  // Only the explicit pin/unpin handoff keeps its expanded destination mounted under a
+  // search/filter that would hide it; ordinary expanded cards obey the filters.
+  const revealed = pinnedRevealKey !== null && expanded === pinnedRevealKey && revealEpoch === viewEpoch
+    ? projects.find(p => keyOf(p) === expanded) : null;
+  if (revealed && !list.includes(revealed)) list.push(revealed);
   const by = sortSel.value;
   const last = p => new Date(p.last_at || 0).getTime() || 0;
   if (by === 'recent') list.sort((a,b) => last(b) - last(a));
@@ -659,7 +907,6 @@ function buildGrid({projects, scratchProjects: allScratch}){
   });
   // Pinned projects first (in the order listed in projects.json); the rest grouped
   // alphabetically. Section keys are internal so a user group named "Pinned" can't merge.
-  const PIN_KEY = Symbol('pinned');   // cannot collide with any user group string
   const pinned = list.filter(p => typeof p.pin === 'number' && p.pin >= 0)
                      .sort((a, b) => a.pin - b.pin);
   const rest = list.filter(p => !(typeof p.pin === 'number' && p.pin >= 0));
@@ -673,14 +920,21 @@ function buildGrid({projects, scratchProjects: allScratch}){
   const groupKeys = [...buckets.keys()].filter(k => k)
     .sort((a, b) => a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0));
   list = pinned.concat(...groupKeys.map(k => buckets.get(k)), buckets.get('') || []);
+  return {list, groupKeys, showPinned: pinned.length > 0 && anyGroup, revealed, term, passList};
+}
+function buildGrid({projects, scratchProjects: allScratch}){
+  const {list, showPinned, revealed, term, passList} = gridSections(projects);
+  if (!revealed) pinnedRevealKey = null;
+  const PIN_KEY = Symbol('pinned');   // cannot collide with any user group string
   let html = '';
   let lastGroup = null;
   for (const p of list){
     const isPin = typeof p.pin === 'number' && p.pin >= 0;
     const key = isPin ? PIN_KEY : (p.group || '');
-    const grp = isPin ? (anyGroup ? 'Pinned' : '') : (p.group || '');
+    const grp = isPin ? (showPinned ? 'Pinned' : '') : (p.group || '');
     if (key !== lastGroup){
-      if (grp) html += `<div class="ghead">${esc(grp)}</div>`;
+      const kind = isPin ? 'pinned' : 'group';
+      if (grp) html += `<div class="ghead" data-kind="${kind}" data-group="${esc(grp)}" data-sid="${sectionId(kind, grp)}">${esc(grp)}</div>`;
       lastGroup = key;
     }
     html += tileHtml(p);
@@ -689,7 +943,14 @@ function buildGrid({projects, scratchProjects: allScratch}){
   const scratchProjects = allScratch.filter(passList);
   const scratchSearchHit = !term || 'scratch'.includes(term) ||
     scratchProjects.some(p => (p.name || '').toLowerCase().includes(term) || (p.path || '').toLowerCase().includes(term));
-  const showScratch = scratchProjects.length > 0 && scratchSearchHit;
+  if (foldedRevealKey !== null &&
+      (expanded !== SCRATCH_KEY || revealEpoch !== viewEpoch ||
+       !allScratch.some(p => keyOf(p) === foldedRevealKey))) foldedRevealKey = null;
+  // The reveal only counts for the specific project that was just re-folded by the user's
+  // own unpin, never for unrelated Scratch members that happen to pass the filter.
+  const foldedVisible = foldedRevealKey !== null &&
+    scratchProjects.some(p => keyOf(p) === foldedRevealKey);
+  const showScratch = scratchProjects.length > 0 && (scratchSearchHit || foldedVisible);
   if (showScratch){
     const scratchTile = {running: scratchProjects.filter(p => p.running > 0).length};
     html += scratchTileHtml(scratchProjects, scratchTile);
@@ -708,7 +969,80 @@ function publishGrid({html, count}, folds = new Set()){
   }
 }
 
-function render(){ if (model) publishGrid(buildGrid(model)); }
+let pointerDown = false, deferredRender = false;
+function currentFolds(){
+  return new Set(Array.from(grid.querySelectorAll('.detail details[open]'), d => d.dataset.fold));
+}
+// When a pin/unpin moves a project between the grid and the Scratch fold, carry the open
+// selection to the project's destination (its own detail or the Scratch detail) so the
+// replacement toggle is mounted before focus is restored.
+function modelHasIn(modelObj, listKey, key){
+  const list = modelObj && modelObj[listKey];
+  return !!(list && list.some(p => keyOf(p) === key));
+}
+function reconcileExpanded(next, focusTarget, ctx, prev){
+  const okCtx = c => !!(c && typeof c.epoch === 'number' && c.epoch === viewEpoch
+                        && typeof c.key === 'string' && c.key);
+  if (expanded === SCRATCH_KEY){
+    let moved = null;
+    if (focusTarget && focusTarget.cls === 'ebtn'){
+      moved = focusTarget.key
+        ? next.projects.find(p => keyOf(p) === focusTarget.key)
+        : next.projects.find(p => p.name === focusTarget.name);
+    }
+    if (moved){
+      const mkey = keyOf(moved);
+      // Selection, focus and reveal all require the same direct acknowledgment.
+      if (okCtx(ctx) && ctx.action === 'pin' && ctx.key === mkey
+          && modelHasIn(prev, 'scratchProjects', mkey)){
+        expanded = mkey;
+        handoff = {tile: expanded, key: mkey, list: 'projects'};
+        foldedRevealKey = null;
+        pinnedRevealKey = expanded; revealEpoch = viewEpoch;
+      } else {
+        return null;
+      }
+    }
+  } else if (expanded !== null){
+    const cur = next.allProjects.find(p => keyOf(p) === expanded);
+    if (cur && next.scratchProjects.includes(cur)){
+      const mkey = keyOf(cur);
+      if (okCtx(ctx) && ctx.action === 'unpin' && ctx.key === mkey
+          && modelHasIn(prev, 'projects', mkey)){
+        expanded = SCRATCH_KEY;
+        handoff = {tile: expanded, key: mkey, list: 'scratchProjects'};
+        pinnedRevealKey = null;
+        foldedRevealKey = mkey; revealEpoch = viewEpoch;
+      } else {
+        return null;
+      }
+    }
+  }
+  return focusTarget;
+}
+function retireHandoff(next){
+  // Reconcile first so a direct reverse acknowledgment can transfer ownership.
+  if (handoff && expanded !== handoff.tile) handoff = null;
+  if (handoff && !modelHasIn(next, handoff.list, handoff.key)){
+    expanded = null;
+    handoff = null;
+  }
+}
+function render(dest){
+  if (!S) return;
+  // Never rebuild the grid mid-press or while an editor input holds a draft/focus.
+  if (pointerDown || editorBusy()){ deferredRender = true; return; }
+  const key = focusKey(dest || document.activeElement);
+  const prevModel = model;
+  model = buildProjects(S);
+  const restore = reconcileExpanded(model, key, lastRevealCtx, prevModel);
+  retireHandoff(model);
+  lastRevealCtx = null;   // acknowledgment context is consumed by its first paint
+  publishGrid(buildGrid(model), currentFolds());
+  editPainted = editStateReady();
+  maybeClearFlash();
+  restoreFocus(restore);
+}
 
 function setRowOpen(btn, open){
   btn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -716,7 +1050,20 @@ function setRowOpen(btn, open){
   const d = did ? document.getElementById(did) : null;
   if (d) d.hidden = !open;
 }
+let editCfgTouched = false, suppressEditorChange = null;
+loadEditCfg();
 grid.addEventListener('click', ev => {
+  const btn = ev.target.closest && ev.target.closest('.ebtn');
+  if (btn){
+    ev.stopPropagation(); ev.preventDefault();
+    if (!canEdit()) return;
+    const name = btn.dataset.name;
+    editCfgTouched = true;
+    // The action was bound when the button was rendered, not inferred from mutable config:
+    // a stale-looking Unpin button must never turn into a Pin when clicked.
+    saveEdit(btn.dataset.action === 'unpin' ? 'unpin' : 'pin', name, undefined, btn.dataset.key || '');
+    return;
+  }
   const srow = ev.target.closest('.srow');
   if (!srow) return;
   const wasOpen = srow.getAttribute('aria-expanded') === 'true';
@@ -726,11 +1073,22 @@ grid.addEventListener('click', ev => {
   openSid = srow.dataset.sid;
 });
 
+grid.addEventListener('change', ev => {
+  const inp = ev.target.closest && ev.target.closest('.einput');
+  if (!inp || !inp.dataset.name) return;
+  if (inp === suppressEditorChange){ suppressEditorChange = null; return; }
+  if (!canEdit()) return;
+  editCfgTouched = true;
+  saveEdit('group', inp.dataset.name, inp.value.trim());
+});
+
 grid.addEventListener('click', ev => {
   const tile = ev.target.closest('.tile');
   if (!tile) return;
   const key = tile.dataset.key;
   openSid = null;
+  viewChanged();
+  handoff = null;
   expanded = (expanded === key) ? null : key;
   render();
   if (expanded !== null){
@@ -739,10 +1097,108 @@ grid.addEventListener('click', ev => {
   }
 });
 
-q.addEventListener('input', render);
-sortSel.addEventListener('change', render);
-listFilter.addEventListener('change', render);
-document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && expanded !== null){ expanded = null; openSid = null; render(); } });
+q.addEventListener('input', () => { viewChanged(); render(); });
+sortSel.addEventListener('change', () => { viewChanged(); render(); });
+listFilter.addEventListener('change', () => { viewChanged(); render(); });
+document.addEventListener('focusout', ev => {
+  const dest = ev && ev.relatedTarget;
+  if (dest && grid && grid.contains && grid.contains(dest)){
+    // Focus is landing on another control inside the grid: let the transfer finish, then
+    // repaint and put focus back on the matching control.
+    setTimeout(() => flushDeferred(dest), 0);
+    return;
+  }
+  flushDeferred();
+}, true);
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && expanded !== null){
+    handoff = null;
+    expanded = null; openSid = null;
+    viewChanged();
+    // Discard a focused editor draft and suppress its blur-triggered save before closing.
+    const a = document.activeElement;
+    if (a && a.tagName === 'INPUT' && grid.contains(a)){
+      const cur = (a.classList && a.classList.contains('einput')) ? editGroupOf(a.dataset.name) : a.value;
+      suppressEditorChange = a;
+      a.value = cur;
+      a.blur();
+      setTimeout(() => { if (suppressEditorChange === a) suppressEditorChange = null; }, 0);
+    }
+    render();
+  }
+});
+// Clicking a sibling button while an input has focus fires focusout/change first; a redraw
+// there replaces the button before mouseup and swallows the click. Hold every redraw until
+// the pointer activation ends, then flush on the next task so the click dispatches first.
+window.addEventListener('pointerdown', () => { pointerDown = true; }, true);
+function endPointer(){
+  if (!pointerDown) return;
+  pointerDown = false;
+  setTimeout(flushDeferred, 0);
+}
+window.addEventListener('pointerup', endPointer, true);
+window.addEventListener('pointercancel', endPointer, true);
+window.addEventListener('blur', endPointer);
+function focusKey(el){
+  if (!el || !el.dataset || !el.classList) return null;
+  // The Pin/Unpin button is matched by stable project key (or name): its action flips on
+  // success and a pinned Scratch project moves between the Scratch detail and its own card.
+  if (el.classList.contains('ebtn'))
+    return {cls: 'ebtn', name: el.dataset.name || '', key: el.dataset.key || ''};
+  if (el.classList.contains('einput')) return {cls: 'einput', name: el.dataset.name || ''};
+  if (el.classList.contains('srow')) return {cls: 'srow', sid: el.dataset.sid || ''};
+  if (el.classList.contains('tile')) return {cls: 'tile', key: el.dataset.key || ''};
+  if (el.tagName === 'SUMMARY' && el.parentElement && el.parentElement.dataset)
+    return {cls: 'summary', fold: el.parentElement.dataset.fold || ''};
+  if (el.classList.contains('crepo') || el.classList.contains('csite')){
+    const cls = el.classList.contains('crepo') ? 'crepo' : 'csite';
+    return {cls: cls, href: el.getAttribute ? (el.getAttribute('href') || '') : ''};
+  }
+  return null;
+}
+function restoreFocus(key){
+  if (!key || !grid || !grid.querySelectorAll) return;
+  if (key.cls === 'summary'){
+    for (const d of grid.querySelectorAll('.detail details')){
+      if ((d.dataset.fold || '') !== key.fold) continue;
+      const s = d.querySelector && d.querySelector('summary');
+      if (s && typeof s.focus === 'function') s.focus();
+      return;
+    }
+    return;
+  }
+  for (const el of grid.querySelectorAll('.' + key.cls)){
+    if (key.cls === 'ebtn' && (key.key ? ((el.dataset.key || '') !== key.key)
+                                        : ((el.dataset.name || '') !== key.name))) continue;
+    if (key.cls === 'einput' && (el.dataset.name || '') !== key.name) continue;
+    if (key.cls === 'srow' && (el.dataset.sid || '') !== key.sid) continue;
+    if (key.cls === 'tile' && (el.dataset.key || '') !== key.key) continue;
+    if ((key.cls === 'crepo' || key.cls === 'csite')
+        && (el.getAttribute ? (el.getAttribute('href') || '') : '') !== key.href) continue;
+    if (key.cls === 'srow' && el.closest){
+      // A reordered session row may now sit inside a closed fold: reveal it first so it can
+      // actually take focus.
+      let d = el.closest('details');
+      while (d){
+        d.open = true;
+        d = (d.parentElement && d.parentElement.closest) ? d.parentElement.closest('details') : null;
+      }
+    }
+    if (!el.disabled && typeof el.focus === 'function') el.focus();
+    return;
+  }
+}
+function flushDeferred(dest){
+  if (pointerDown || editorBusy()) return;
+  if (pendingStatus){
+    const st = pendingStatus; pendingStatus = null; pendingGen = null;
+    if (applyStatus(st, dest)){ deferredRender = false; return; }
+  }
+  if (deferredRender){
+    deferredRender = false;
+    render(dest);
+  }
+}
 
 // Collector timestamps can differ below Date.parse's millisecond precision.
 function generationMicros(ts){
@@ -750,16 +1206,41 @@ function generationMicros(ts){
   return Date.parse(ts) * 1000 + Number(fraction.padEnd(6, '0').slice(3, 6));
 }
 
-function applyStatus(status){
-  if (!validStatus(status)) return;
+function editorBusy(){
+  const a = document.activeElement;
+  return !!(a && a.tagName === 'INPUT' && grid && grid.contains(a));
+}
+let pendingStatus = null, pendingGen = null;
+function maybeClearFlash(){
+  if (clearFlashOnPaint && editStateReady()){ clearFlashOnPaint = false; clearFlash(); }
+}
+function applyStatus(status, dest){
+  if (!validStatus(status)) return false;
   const generation = generationMicros(status.generated_at);
-  if (lastGen !== undefined && generation < lastGen) return;
-  if (generation === lastGen && JSON.stringify(status) === JSON.stringify(S)) return;
+  if (pointerDown || editorBusy()){
+    // Keep only the newest pending snapshot; an older poll must not replace a newer one.
+    if (pendingStatus === null || pendingGen === null || generation >= pendingGen){
+      pendingStatus = status; pendingGen = generation;
+    }
+    return false;
+  }
+  if (lastGen !== undefined && generation < lastGen) return false;
+  if (generation === lastGen && JSON.stringify(status) === JSON.stringify(S)) return false;
+  const focusTarget = focusKey(dest || document.activeElement);
   const y = window.scrollY;
   const folds = new Set(Array.from(grid.querySelectorAll('.detail details[open]'), d => d.dataset.fold));
   const top = grid.querySelector('.detail .todo-list')?.scrollTop;
   const next = buildProjects(status);
+  // Deferred status paints carry the original local handoff context, never the paint's epoch.
+  const restore = reconcileExpanded(next, focusTarget, lastRevealCtx, model);
+  retireHandoff(next);
+  lastRevealCtx = null;   // acknowledgment context is consumed by its first paint
   pendingHist = cleanHistory(status.history);   // prospective history for this render only
+  if (!editCfgTouched && !apiReady) {
+    const o = (status.overrides && typeof status.overrides === 'object') ? status.overrides : {};
+    editCfg = {pin: Array.isArray(o.pin) ? o.pin.filter(x => typeof x === 'string') : [],
+               group: (o.group && typeof o.group === 'object') ? {...o.group} : {}};
+  }
   const running = status.totals?.running ?? next.allProjects.reduce((n,p) => n + p.running, 0);
   const header = buildHeader(status, {...status.totals, running});
   const runline = buildRunline(next.allProjects, running);
@@ -783,12 +1264,16 @@ function applyStatus(status){
     pendingHist = null;   // a failed publication must not leave the rejected history active
     throw e;
   }
+  editPainted = editStateReady();
+  maybeClearFlash();
+  restoreFocus(restore);
   histData = pendingHist; pendingHist = null;
   S = status; T = S.totals || {}; model = next;
   const list = grid.querySelector('.detail .todo-list');
   if (list && top != null) list.scrollTop = top;
   if (lastGen !== undefined) window.scrollTo(0, y);
   lastGen = generation;
+  return true;
 }
 
 applyStatus(JSON.parse(document.getElementById('status-data').textContent));
@@ -804,6 +1289,7 @@ async function poll(){
     const r = await fetch('status.json', {cache: 'no-store'});
     if (r.ok) applyStatus(await r.json());
   } catch (e) { /* static view */ }
+  await resyncEdit();   // Check authority even when interaction defers ordinary updates.
   if (S) document.getElementById('sub').textContent = buildHeader(S, S.totals || {}).sub;
 }
 setInterval(poll, 15000);

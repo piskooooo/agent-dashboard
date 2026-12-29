@@ -1024,30 +1024,225 @@ HISTORY_MAX_DAYS = 30
 HISTORY_KEEP_DAYS = 14
 
 
-def load_projects_cfg(path: Path | None = None) -> dict:
-    """Optional projects.json: {"hide": [...], "rename": {name: label}, "emoji": {name: emoji}}."""
+def read_projects_cfg(path: Path | None = None):
+    """Optional projects.json. Returns (cfg, state): 'ok', 'missing' (absent) or 'invalid'."""
     if path is None:
         path = Path(__file__).with_name('projects.json')
     out = {'hide': set(), 'rename': {}, 'emoji': {}, 'group': {}, 'pin': []}
     try:
-        if path.stat().st_size > PROJECTS_CFG_MAX_BYTES:
-            return out
+        os.lstat(path)
+    except FileNotFoundError:
+        return out, 'missing'
+    except OSError:
+        return out, 'invalid'
+    try:
+        st = os.stat(path)
+    except OSError:
+        return out, 'invalid'
+    if not stat.S_ISREG(st.st_mode) or st.st_size > PROJECTS_CFG_MAX_BYTES:
+        return out, 'invalid'
+    try:
         data = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError, RecursionError):
-        return out
+        return out, 'invalid'
     if not isinstance(data, dict):
-        return out
+        return out, 'invalid'
     hide = data.get('hide')
     if isinstance(hide, list):
         out['hide'] = {h for h in hide if isinstance(h, str)}
-    pin = data.get('pin')
-    if isinstance(pin, list):
-        out['pin'] = [x for x in pin if isinstance(x, str)]
-    for key in ('rename', 'emoji', 'group'):
+    for key in ('rename', 'emoji'):
         m = data.get(key)
         if isinstance(m, dict):
             out[key] = {k: v for k, v in m.items() if isinstance(k, str) and isinstance(v, str) and v}
-    return out
+    # pin/group are certified separately from their lenient read-only display copy: an
+    # invalid raw shape or value blocks sidecar writes (state 'invalid') while the baseline
+    # display still shows the legacy entries.
+    has_pin = 'pin' in data
+    has_group = 'group' in data
+    raw_pin = data['pin'] if has_pin else []
+    raw_group = data['group'] if has_group else {}
+    pin = data.get('pin')
+    if isinstance(pin, list):
+        out['pin'] = [x for x in pin if isinstance(x, str)]
+    group = data.get('group')
+    if isinstance(group, dict):
+        out['group'] = {k: v for k, v in group.items() if isinstance(k, str) and isinstance(v, str) and v}
+    if not isinstance(raw_pin, list) or not all(isinstance(x, str) and x for x in raw_pin):
+        return out, 'invalid'
+    if not isinstance(raw_group, dict) or not all(
+            isinstance(k, str) and k and isinstance(v, str) for k, v in raw_group.items()):
+        return out, 'invalid'
+    validated = validate_overrides({'pin': raw_pin, 'group': raw_group})
+    if validated is None:
+        return out, 'invalid'
+    out['pin'] = validated['pin']
+    out['group'] = validated['group']
+    return out, 'ok'
+
+
+def load_projects_cfg(path: Path | None = None) -> dict:
+    """Optional projects.json: {"hide": [...], "rename": {name: label}, "emoji": {name: emoji}}."""
+    cfg, _ = read_projects_cfg(path)
+    return cfg
+
+
+OVERRIDES_MAX_ITEMS = 500
+OVERRIDES_MAX_LEN = 200
+
+
+def _utf8_ok(*vals) -> bool:
+    for v in vals:
+        try:
+            v.encode('utf-8')
+        except UnicodeEncodeError:
+            return False
+    return True
+
+
+def validate_overrides(data):
+    """Check pin/group against the serve.py API contract; None when unacceptable."""
+    if not isinstance(data, dict) or set(data) - {'pin', 'group'}:
+        return None
+    pin = data.get('pin', [])
+    group = data.get('group', {})
+    if not isinstance(pin, list) or len(pin) > OVERRIDES_MAX_ITEMS:
+        return None
+    if not all(isinstance(x, str) and 0 < len(x) <= OVERRIDES_MAX_LEN and _utf8_ok(x) for x in pin):
+        return None
+    if not isinstance(group, dict) or len(group) > OVERRIDES_MAX_ITEMS:
+        return None
+    for k, v in group.items():
+        if not (isinstance(k, str) and 0 < len(k) <= OVERRIDES_MAX_LEN and _utf8_ok(k)
+                and isinstance(v, str) and len(v) <= OVERRIDES_MAX_LEN and _utf8_ok(v)):
+            return None
+    out = {'pin': list(pin), 'group': {k: v for k, v in group.items() if v}}
+    try:
+        encoded = json.dumps(out, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    except UnicodeEncodeError:
+        return None
+    return out if len(encoded) <= PROJECTS_CFG_MAX_BYTES else None
+
+
+def read_overrides(path: Path | None = None):
+    """Return (cfg, state): state is 'ok', 'missing' or 'invalid' (exists but not usable)."""
+    if path is None:
+        env = os.environ.get('AGENT_DASHBOARD_OVERRIDES')
+        if not env:
+            return None, 'missing'
+        path = Path(env)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None, 'missing'
+    except OSError:
+        return None, 'invalid'
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size > PROJECTS_CFG_MAX_BYTES:
+        return None, 'invalid'
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    except OSError:
+        return None, 'invalid'
+    try:
+        with os.fdopen(fd, 'rb') as fh:
+            raw = fh.read(PROJECTS_CFG_MAX_BYTES + 1)
+    except (OSError, ValueError):
+        return None, 'invalid'
+    if len(raw) > PROJECTS_CFG_MAX_BYTES:
+        return None, 'invalid'
+    try:
+        data = json.loads(raw.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None, 'invalid'
+    cfg = validate_overrides(data)
+    if cfg is None:
+        return None, 'invalid'
+    return cfg, 'ok'
+
+
+def load_overrides(path: Path | None = None):
+    """Page-edited pin/group overrides (AGENT_DASHBOARD_OVERRIDES). None when absent/invalid."""
+    cfg, _ = read_overrides(path)
+    return cfg
+
+
+def overrides_path_refused(path: Path) -> bool:
+    """Refuse the overrides sidecar inside Hermes/Codex/Documents state or as a symlink/dir."""
+    try:
+        if path.is_symlink() or path.is_dir():
+            return True
+    except OSError:
+        return True
+    abspath = Path(os.path.abspath(str(path)))
+    for root in (HERMES_HOME, CODEX_HOME, DOCS_DIR):
+        if _path_within(path, root) or _path_within(abspath, root):
+            return True
+        a = unicodedata.normalize('NFC', str(abspath)).rstrip('/')
+        b = unicodedata.normalize('NFC', os.path.abspath(str(root))).rstrip('/')
+        if b and (a == b or a.startswith(b + '/')):
+            return True
+    return False
+
+
+def seed_overrides(path: Path, legacy: dict) -> bool:
+    """Atomically create overrides.json from legacy pin/group only when absent and valid."""
+    cfg = validate_overrides(legacy)
+    if cfg is None or overrides_path_refused(path):
+        return False
+    try:
+        payload = json.dumps(cfg, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    tmp = path.with_name(f'{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp')
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        try:
+            with os.fdopen(fd, 'wb') as fh:
+                fh.write(payload)
+        except OSError:
+            return False
+        try:
+            os.link(tmp, path)   # atomic no-replace create
+            return True
+        except OSError:
+            # FileExistsError (another writer won) or no hard-link support: never expose a
+            # partially written final path — refuse creation instead.
+            return False
+    except OSError:
+        return False
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def migrate_overrides(legacy: dict, path: Path | None = None, legacy_state: str = 'ok'):
+    """Pick effective pin/group and report migration state.
+
+    Returns (pin, group, state); state is 'ok' (valid sidecar), 'seeded' (sidecar created
+    from legacy this run), 'seed_failed' (legacy exists but failed validation, so no
+    sidecar was created), 'invalid' (an existing sidecar is unreadable), 'legacy_invalid'
+    (projects.json itself is unreadable/malformed, so legacy state is unknown),
+    'legacy_unmigrated' (nonempty legacy pin/group with no sidecar path configured) or
+    'empty' (no sidecar and the verified projects.json has nothing to migrate).
+    """
+    over, state = read_overrides(path)
+    legacy_pin = list(legacy.get('pin', []))
+    legacy_group = dict(legacy.get('group', {}))
+    if state == 'ok':
+        return over['pin'], over['group'], 'ok'
+    if state == 'invalid':
+        return legacy_pin, legacy_group, 'invalid'
+    if legacy_state == 'invalid':
+        return legacy_pin, legacy_group, 'legacy_invalid'
+    env = str(path) if path is not None else (os.environ.get('AGENT_DASHBOARD_OVERRIDES') or '')
+    if legacy_pin or legacy_group:
+        if not env:
+            return legacy_pin, legacy_group, 'legacy_unmigrated'
+        if seed_overrides(Path(env), {'pin': legacy_pin, 'group': legacy_group}):
+            return legacy_pin, legacy_group, 'seeded'
+        return legacy_pin, legacy_group, 'seed_failed'
+    return legacy_pin, legacy_group, 'empty'
 
 
 def history_path() -> Path:
@@ -1346,7 +1541,11 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
         b["hermes"] = b["hermes"][:12]
         b["codex"] = b["codex"][:12]
 
-    cfg = load_projects_cfg()
+    cfg, projects_cfg_state = read_projects_cfg()
+    pin, group, overrides_state = migrate_overrides(
+        {'pin': cfg['pin'], 'group': cfg['group']}, legacy_state=projects_cfg_state)
+    cfg['pin'] = pin
+    cfg['group'] = group
     if cfg['hide']:
         for k in [k for k, b in projects.items() if b['name'] in cfg['hide']]:
             projects.pop(k, None)
@@ -1374,6 +1573,8 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
         "window_days": days,
         "totals": totals,
         "projects": plist,
+        "overrides": {"pin": cfg['pin'], "group": cfg['group']},
+        "overrides_state": overrides_state,
     }
     try:
         status["history"] = record_history(status, hide=cfg["hide"])

@@ -9,13 +9,14 @@ STAGE=$(mktemp -d "${TMPDIR:-/tmp}/agent-dashboard-pub.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 
 cp "$REPO/template.html" "$STAGE/template.html"
+cp "$REPO/serve.py" "$STAGE/serve.py"
 cd "$REPO"
 mkdir -p "$DEST"
-AGENT_DASHBOARD_SERVED_DIR="$DEST" python3 collect.py --days "${DAYS:-7}" --out-dir "$STAGE" >/dev/null
+AGENT_DASHBOARD_SERVED_DIR="$DEST" AGENT_DASHBOARD_OVERRIDES="${OVERRIDES_FILE:-$DEST/../agent-dashboard-config/overrides.json}" python3 collect.py --days "${DAYS:-7}" --out-dir "$STAGE" >/dev/null
 test -s "$STAGE/status.json"
 test -s "$STAGE/dashboard.html"
 
-for f in status.json dashboard.html; do
+for f in status.json dashboard.html serve.py; do
   cp "$STAGE/$f" "$DEST/.$f.$$.tmp"
   mv -f "$DEST/.$f.$$.tmp" "$DEST/$f"
 done
