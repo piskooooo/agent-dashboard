@@ -24,6 +24,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import time
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
@@ -399,9 +400,25 @@ def _connect_ro(path: Path):
             yield con
 
 
+class _ErrorList(list):
+    """Error accumulator that remembers structured failure identities per run."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.seen = set()
+
+
 def _unreadable(path, exc, errors, source='Hermes'):
     message = f'Unreadable {source} source {path}: {exc}'
+    key = (str(path), type(exc).__name__, str(exc))
     if errors is not None:
+        # The same failure reached through two sources (e.g. TODO and git lookup)
+        # is reported once; a different path or exception is a distinct failure.
+        seen = getattr(errors, 'seen', None)
+        if seen is not None:
+            if key in seen:
+                return
+            seen.add(key)
         errors.append(message)
     print(message, file=sys.stderr)
 
@@ -547,6 +564,97 @@ def projects_with_todo(docs_dir: Path, errors=None) -> list[Path]:
     return out
 
 
+def _is_git_checkout(child: Path) -> bool:
+    """A real checkout directory: not a symlink, and a valid .git dir or gitfile."""
+    try:
+        st = child.lstat()
+    except OSError:
+        raise
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return False
+    git = child / '.git'
+    try:
+        gst = git.lstat()
+    except OSError:
+        return False
+    if stat.S_ISDIR(gst.st_mode):
+        return _has_head(git)
+    if not stat.S_ISREG(gst.st_mode):
+        return False
+    data = _read_bounded(git, GITFILE_MAX_BYTES)  # read errors propagate
+    if len(data) > GITFILE_MAX_BYTES:
+        return False  # over-limit gitfile: never parse a prefix
+    text = data.decode('utf-8', 'replace')
+    if text.endswith('\n'):
+        text = text[:-1]
+        if text.endswith('\r'):
+            text = text[:-1]
+    # \Z (not $): an interior newline makes it not a gitfile; other whitespace stays literal
+    m = re.match(r'gitdir: (.*)\Z', text)
+    if not m:
+        return False
+    raw = m.group(1)
+    if not raw or '\x00' in raw:
+        return False
+    target = Path(raw)
+    if not target.is_absolute():
+        target = child / target
+    return _has_head(target)
+
+
+def _read_bounded(path: Path, limit: int) -> bytes:
+    """Read at most limit+1 bytes without read-ahead (the fd stops where we read)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        parts = []
+        total = 0
+        while total <= limit:
+            chunk = os.read(fd, min(4096, limit + 1 - total))
+            if not chunk:
+                break
+            parts.append(chunk)
+            total += len(chunk)
+        return b''.join(parts)
+    finally:
+        os.close(fd)
+
+
+def _has_head(gitdir: Path) -> bool:
+    """A git directory without HEAD is not a checkout git would accept.
+
+    Missing metadata is absence; permission and I/O failures propagate so the
+    collector reports them instead of silently dropping the checkout.
+    """
+    try:
+        if not gitdir.is_dir():
+            return False
+        info = (gitdir / 'HEAD').stat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(info.st_mode)
+
+
+def projects_with_git(docs_dir: Path, errors=None) -> list[Path]:
+    """Git repos under Documents: they are projects even with no sessions or TODO."""
+    out = []
+    try:
+        children = sorted(docs_dir.iterdir())
+    except FileNotFoundError:
+        return out
+    except OSError as exc:
+        _unreadable(docs_dir, exc, errors, 'git')
+        return out
+    for child in children:
+        try:
+            if child.name.startswith('.'):
+                continue
+            if _is_git_checkout(child):
+                out.append(child)
+        except OSError as exc:
+            _unreadable(exc.filename or child, exc, errors, 'git')
+    return out
+
+
 def load_todo(project_dir: Path, errors=None) -> dict:
     empty = {"file": None, "done": 0, "open": 0, "total": 0, "pct": None, "items": []}
     if not project_dir or str(project_dir) in ("", "."):
@@ -585,27 +693,64 @@ ICON_SKIP_HINT = ('realtor', 'eho', 'equal-housing', 'compliance', 'social', 'fa
 ICON_SKIP_DIRS = {'node_modules', '.git', 'dist', 'dist-demo', 'build', 'output', 'out',
                   'coverage', '.next', '.venv', 'venv', '__pycache__', 'demo', 'demos'}
 ICON_MAX_DEPTH = 4
+GITFILE_MAX_BYTES = 64 * 1024
 
 
-def _icon_rank(rel: Path):
+def _word_tokens(text: str) -> list[str]:
+    # Unicode-aware and de-accented: canonically equivalent spellings compare equal and
+    # accented or dotted capitals never split into a bare slug token (éfolio, İfolio).
+    norm = unicodedata.normalize('NFKD', text.casefold())
+    norm = ''.join(ch for ch in norm if not unicodedata.combining(ch))
+    return re.findall(r'[^\W_]+', norm)
+
+
+def _slug_in_stem(stem: str, slug_tokens: list[str]) -> bool:
+    """True when the slug appears as whole filename tokens (not a substring)."""
+    if not slug_tokens:
+        return False
+    tokens = _word_tokens(stem)
+    n = len(slug_tokens)
+    return any(tokens[i:i + n] == slug_tokens for i in range(len(tokens) - n + 1))
+
+
+def _icon_readable(path: Path) -> bool:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    try:
+        info = os.fstat(fd)
+        return stat.S_ISREG(info.st_mode) and 0 < info.st_size <= ICON_MAX_BYTES
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _icon_rank(rel: Path, slug_tokens: list[str] | None = None):
     name = rel.name.lower()
     parts = len(rel.parts)
+    stem = name.rsplit('.', 1)[0]
+    # A logo named after the project beats a stock template favicon.
+    if slug_tokens and 'logo' in _word_tokens(stem) and _slug_in_stem(stem, slug_tokens):
+        return (-1, 0, parts, name)
     for i, pref in enumerate(ICON_PREFERRED):
         if name == pref:
             return (0, i, parts, name)
     return (1, 0, parts, len(name), name)
 
 
-def find_icon(project_dir: Path) -> Path | None:
-    """Best logo/icon file in a project: preferred names at shallowest depth."""
+def _icon_candidates(project_dir: Path) -> list[Path]:
+    """All eligible icon files in rank order (best first)."""
     if not project_dir:
-        return None
+        return []
     try:
         if not project_dir.is_dir():
-            return None
+            return []
     except OSError:
-        return None
-    best = None
+        return []
+    found = []
+    slug_tokens = _word_tokens(project_dir.name)
     try:
         for dirpath, dirnames, filenames in os.walk(project_dir):
             dirnames[:] = [d for d in dirnames if d not in ICON_SKIP_DIRS]
@@ -632,24 +777,29 @@ def find_icon(project_dir: Path) -> Path | None:
                 if (not stat.S_ISREG(info.st_mode) or info.st_size == 0
                         or info.st_size > ICON_MAX_BYTES):
                     continue
-                key = (_icon_rank(rel), info.st_size)
-                if best is None or key < best[0]:
-                    best = (key, fp)
+                key = (_icon_rank(rel, slug_tokens), info.st_size)
+                if not _icon_readable(fp):
+                    continue
+                found.append((key, str(rel), fp))
     except (OSError, ValueError):
-        return None
-    return best[1] if best else None
+        return []
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [fp for _, _, fp in found]
 
 
-def load_icon(project_dir: Path) -> str | None:
-    """Data URI for the project's icon, or None when it has none.
+def find_icon(project_dir: Path) -> Path | None:
+    """Best logo/icon file in a project: preferred names at shallowest depth."""
+    candidates = _icon_candidates(project_dir)
+    return candidates[0] if candidates else None
+
+
+def _read_icon(icon: Path, project_dir: Path) -> str | None:
+    """Data URI for one candidate, or None if it cannot be read safely.
 
     The icon must be a real (non-symlink) regular file inside the project:
     a symlink could point outside of it, so the open uses O_NOFOLLOW and the
     opened file's identity is checked against the path inside the project.
     """
-    icon = find_icon(project_dir)
-    if icon is None:
-        return None
     try:
         root = project_dir.resolve(strict=True)
         target = icon.resolve(strict=True)
@@ -673,6 +823,20 @@ def load_icon(project_dir: Path) -> str | None:
     if not mime or not raw or len(raw) > ICON_MAX_BYTES:
         return None
     return 'data:' + mime + ';base64,' + base64.b64encode(raw).decode('ascii')
+
+
+def load_icon(project_dir: Path) -> str | None:
+    """Data URI for the project's icon, or None when it has none.
+
+    Tries each ranked candidate in turn: a candidate that fails at read time
+    (e.g. an I/O error after the permission check passed) falls back to the
+    next one instead of leaving the tile iconless.
+    """
+    for icon in _icon_candidates(project_dir):
+        uri = _read_icon(icon, project_dir)
+        if uri:
+            return uri
+    return None
 
 
 # ---------- assembly ----------
@@ -701,7 +865,7 @@ def ts_value(ts, fallback=0.0):
 def build_status(days: int = 7, now: float | None = None) -> dict:
     now = now or time.time()
     cutoff = now - days * 86400
-    errors = []
+    errors = _ErrorList()
     hermes = load_hermes(HERMES_HOME, cutoff, errors, now=now)
     codex = load_codex(CODEX_HOME, cutoff, errors)
 
@@ -771,6 +935,12 @@ def build_status(days: int = 7, now: float | None = None) -> dict:
             bucket(str(todo_dir))
         except (ValueError, RuntimeError, OSError) as exc:
             _unreadable(todo_dir, exc, errors, 'TODO')
+
+    for repo_dir in projects_with_git(DOCS_DIR, errors):
+        try:
+            bucket(str(repo_dir))
+        except (ValueError, RuntimeError, OSError) as exc:
+            _unreadable(repo_dir, exc, errors, 'git')
 
     for b in projects.values():
         b["todo"] = load_todo(Path(b["path"]), errors) if b["path"] else {

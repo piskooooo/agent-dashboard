@@ -1061,6 +1061,204 @@ def test_find_icon_rejects_symlink_outside_project():
         assert collect.load_icon(proj).startswith('data:image/png;base64,')
 
 
+def test_projects_with_git_includes_repos_without_sessions():
+    with tempfile.TemporaryDirectory() as d:
+        docs = Path(d)
+        (docs / 'repo-a' / '.git').mkdir(parents=True)
+        (docs / 'repo-a' / '.git' / 'HEAD').write_text('ref: refs/heads/main\n')
+        (docs / 'plain').mkdir()
+        (docs / '.hidden' / '.git').mkdir(parents=True)
+        (docs / '.hidden' / '.git' / 'HEAD').write_text('ref: refs/heads/main\n')
+        names = [p.name for p in collect.projects_with_git(docs)]
+        assert names == ['repo-a']
+
+
+def test_find_icon_prefers_logo_named_after_project_over_template_favicon():
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d) / 'acme-app'
+        (base / 'public').mkdir(parents=True)
+        (base / 'public' / 'favicon.svg').write_text('<svg/>')
+        (base / 'public' / 'acme-app-logo.png').write_bytes(b'x' * 50)
+        found = collect.find_icon(base)
+        assert found is not None and found.name == 'acme-app-logo.png'
+
+
+def test_projects_with_git_ignores_symlinks_and_stale_gitfiles():
+    with tempfile.TemporaryDirectory() as d:
+        docs = Path(d)
+        real = docs / '.hidden-repo'
+        (real / '.git').mkdir(parents=True)
+        (real / '.git' / 'HEAD').write_text('ref: refs/heads/main\n')
+        (docs / 'linked').symlink_to(real)
+        stale = docs / 'stale'
+        stale.mkdir()
+        (stale / '.git').write_text('gitdir: /nonexistent/gitdir\n')
+        wt = docs / 'worktree'
+        wt.mkdir()
+        (docs / 'store.git').mkdir()
+        (docs / 'store.git' / 'HEAD').write_text('ref: refs/heads/main\n')
+        (wt / '.git').write_text('gitdir: ../store.git\n')
+        names = sorted(p.name for p in collect.projects_with_git(docs))
+        assert names == ['worktree']
+
+
+def test_gitfile_whitespace_is_literal():
+    with tempfile.TemporaryDirectory() as d:
+        docs = Path(d)
+        (docs / 'store.git').mkdir()
+        (docs / 'store.git' / 'HEAD').write_text('ref: refs/heads/main\n')
+        wt = docs / 'worktree'
+        wt.mkdir()
+        (wt / '.git').write_text('gitdir: ../store.git\n')
+        assert [p.name for p in collect.projects_with_git(docs)] == ['worktree']
+        (wt / '.git').write_text('gitdir: ../store.git  \n')  # trailing spaces: literal path, no such dir
+        assert collect.projects_with_git(docs) == []
+
+
+def test_load_icon_falls_back_when_first_candidate_fails_to_read():
+    import unittest.mock as mock
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d) / 'acme-app'
+        (base / 'public').mkdir(parents=True)
+        (base / 'public' / 'acme-app-logo.png').write_bytes(b'x' * 10)
+        (base / 'public' / 'favicon.svg').write_text('<svg/>')
+        calls = []
+        real = collect._read_icon
+        def fake(icon, proj):
+            calls.append(icon.name)
+            return None if len(calls) == 1 else real(icon, proj)
+        with mock.patch.object(collect, '_read_icon', fake):
+            uri = collect.load_icon(base)
+        assert calls[:2] == ['acme-app-logo.png', 'favicon.svg']
+        assert uri.startswith('data:image/svg+xml;base64,')
+
+
+def test_icon_slug_tokens_are_unicode_aware():
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d) / 'folio'
+        (base / 'public').mkdir(parents=True)
+        (base / 'public' / 'favicon.svg').write_text('<svg/>')
+        (base / 'public' / '\u00e9folio-logo.png').write_bytes(b'x' * 20)
+        (base / 'public' / 'e\u0301folio-logo.png').write_bytes(b'x' * 20)  # decomposed
+        (base / 'public' / '\u0130folio-logo.png').write_bytes(b'x' * 20)  # dotted capital I
+        found = collect.find_icon(base)
+        assert found is not None and found.name == 'favicon.svg'
+
+
+def test_projects_with_git_requires_a_valid_checkout():
+    with tempfile.TemporaryDirectory() as d:
+        docs = Path(d)
+        (docs / 'empty-git' / '.git').mkdir(parents=True)  # no HEAD -> not a checkout
+        (docs / 'store' / 'gitdir').mkdir(parents=True)
+        (docs / 'nohead' / '.git').parent.mkdir(parents=True)
+        (docs / 'nohead' / '.git').write_text('gitdir: ../store/gitdir\n')
+        assert collect.projects_with_git(docs) == []
+        (docs / 'store' / 'gitdir' / 'HEAD').write_text('ref: refs/heads/main\n')
+        assert [p.name for p in collect.projects_with_git(docs)] == ['nohead']
+
+
+def test_projects_with_git_reports_unreadable_git_dir():
+    with tempfile.TemporaryDirectory() as d:
+        docs = Path(d)
+        repo = docs / 'locked'
+        (repo / '.git').mkdir(parents=True)
+        (repo / '.git' / 'HEAD').write_text('ref: refs/heads/main\n')
+        (repo / '.git').chmod(0)
+        errors = collect._ErrorList()
+        try:
+            got = collect.projects_with_git(docs, errors)
+        finally:
+            (repo / '.git').chmod(0o755)
+        assert got == []
+        assert len(errors) == 1
+
+
+def test_read_bounded_never_reads_past_the_limit():
+    import unittest.mock as mock
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / 'big'
+        f.write_bytes(b'a' * 200000)
+        asked = []
+        real = os.read
+        def spy(fd, n):
+            asked.append(n)
+            return real(fd, n)
+        with mock.patch.object(collect.os, 'read', spy):
+            data = collect._read_bounded(f, 100)
+        assert len(data) == 101 and sum(asked) <= 101
+
+
+def test_gitfile_strips_only_terminal_newline_and_rejects_oversize():
+    with tempfile.TemporaryDirectory() as d:
+        docs = Path(d)
+        (docs / 'store.git').mkdir()
+        (docs / 'store.git' / 'HEAD').write_text('ref: refs/heads/main\n')
+        wt = docs / 'worktree'
+        wt.mkdir()
+        gfile = wt / '.git'
+        gfile.write_text('gitdir: ../store.git\n')
+        assert [p.name for p in collect.projects_with_git(docs)] == ['worktree']
+        gfile.write_text('gitdir: ../store.git\n \n')
+        assert collect.projects_with_git(docs) == []
+        gfile.write_text('gitdir: ../store.git\r \n')
+        assert collect.projects_with_git(docs) == []
+        gfile.write_text('gitdir: ../store.git\n' + 'x' * (collect.GITFILE_MAX_BYTES + 10))
+        assert collect.projects_with_git(docs) == []
+
+
+def test_unreadable_identity_is_structured_not_message_suffix():
+    errors = collect._ErrorList()
+    exc = PermissionError(13, 'Permission denied')
+    collect._unreadable('/tmp/zz/source /tmp/yy', exc, errors, 'TODO')
+    collect._unreadable('/tmp/yy', exc, errors, 'TODO')  # different path that collides textually
+    assert len(errors) == 2
+
+
+def test_unreadable_dedupe_is_scoped_to_each_accumulator():
+    exc = PermissionError(13, 'Permission denied')
+    a, b = collect._ErrorList(), collect._ErrorList()
+    collect._unreadable('/tmp/x', exc, a, 'TODO')
+    assert len(a) == 1
+    collect._unreadable('/tmp/x', exc, b, 'TODO')  # a later run must still report it
+    assert len(b) == 1
+
+
+def test_unreadable_messages_are_not_duplicated():
+    errors = collect._ErrorList()
+    exc = PermissionError(13, 'Permission denied')
+    collect._unreadable('/tmp/x', exc, errors, 'git')
+    collect._unreadable('/tmp/x', exc, errors, 'git')
+    collect._unreadable('/tmp/x', exc, errors, 'TODO')  # same failure, other source
+    assert len(errors) == 1
+    collect._unreadable('/tmp/other', exc, errors, 'git')  # distinct failure kept
+    assert len(errors) == 2
+
+
+def test_icon_slug_matches_whole_tokens_only():
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d) / 'folio'
+        (base / 'public').mkdir(parents=True)
+        (base / 'public' / 'favicon.svg').write_text('<svg/>')
+        (base / 'public' / 'portfolio-logo.png').write_bytes(b'x' * 50)
+        found = collect.find_icon(base)
+        assert found is not None and found.name == 'favicon.svg'
+
+
+def test_find_icon_falls_back_when_named_logo_is_unreadable():
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d) / 'acme-app'
+        (base / 'public').mkdir(parents=True)
+        (base / 'public' / 'favicon.svg').write_text('<svg/>')
+        bad = base / 'public' / 'acme-app-logo.png'
+        bad.write_bytes(b'x' * 50)
+        bad.chmod(0)
+        try:
+            found = collect.find_icon(base)
+            assert found is not None and found.name == 'favicon.svg'
+        finally:
+            bad.chmod(0o644)
+
+
 def test_find_icon_missing_dir_returns_none():
     with tempfile.TemporaryDirectory() as d:
         assert collect.find_icon(Path(d) / 'nope') is None
