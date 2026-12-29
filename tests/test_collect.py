@@ -990,11 +990,21 @@ def test_template():
     const D = JSON.parse(process.argv[1]);
     const det = {};
     for (const p of buildProjects(D).projects) det[p.name] = detailHtml(p);
-    console.log(JSON.stringify({nodes, det}));'''
+    const sp=[{name:'scratchy', path:'/private/tmp/x', running:0, last_at:null, windowDays:7,
+      hermes_total:0, codex_total:0, hermes:[], codex:[], primary:[], subs:[],
+      todo:{file:null,done:0,open:0,total:0,pct:null,items:[],first_open:null,items_truncated:false}}];
+    const scratch = {tile: scratchTileHtml(sp,{running:0}), detail: scratchDetailHtml(sp,{running:0})};
+    const bad=[Object.assign({}, sp[0], {icon:{}})];
+    scratch.bad = scratchDetailHtml(bad,{running:0});
+    scratch.capped = todoList({file:'/tmp/x/docs/TODO.md', done:2, open:1, total:3, pct:66,
+      first_open:'deep open item', items_truncated:true,
+      items:[{done:true,text:'closed one'},{done:true,text:'closed two'}]});
+    console.log(JSON.stringify({nodes, det, scratch}));'''
     out = json.loads(subprocess.check_output(['node', '-e', js, json.dumps(data)]))
-    nodes, det = out['nodes'], out['det']
+    nodes, det, scratch = out['nodes'], out['det'], out['scratch']
     grid = nodes['grid']['innerHTML']
-    assert 'alpha &lt;zz&gt;' in grid and 'open thing' in grid and '50%' in grid
+    assert 'alpha &lt;zz&gt;' in grid and '50%' in grid
+    assert 'open thing' in det['alpha <zz>']
     assert '<zz>' not in grid and '<script>' not in grid
     tiles = grid.split('<button')[1:]
     tile = {k: next(t for t in tiles if f'data-key="{k}"' in t)
@@ -1002,6 +1012,12 @@ def test_template():
     assert '50%' in tile['/tmp/alpha'] and 'no list' not in tile['/tmp/alpha']
     assert '<img class="ico" src="data:image/svg+xml;base64,PHN2Zy8+"' in tile['/tmp/alpha']
     assert 'class="ico"' not in tile['/tmp/beta']
+    assert '<span class="ico emo"' in tile['/tmp/beta'] and 'class="cico emo"' in det['beta']
+    assert 'class="cico emo"' not in det['alpha <zz>']
+    assert '<span class="ico emo"' in scratch['tile'] and '<span class="cico emo"' in scratch['detail']
+    assert '<span class="sico emo"' in scratch['detail']
+    assert '<span class="sico emo"' in scratch['bad'] and '<img class="sico"' not in scratch['bad']
+    assert 'deep open item' in scratch['capped']
     assert 'class="cico"' in det['alpha <zz>'] and 'class="cico"' not in det['beta']
     assert '<a class="crepo" href="https://github.com/piskooooo/alpha" target="_blank" rel="noopener">' in det['alpha <zz>']
     assert 'crepo' not in det['beta'] and 'github.com' not in det['beta']

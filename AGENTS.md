@@ -2,9 +2,10 @@
 
 Read-only "agent office" view: one page showing every Hermes and Codex session
 grouped by project, plus a progress bar per project counted from
-`docs/TODO.md` checkboxes. The tile grid is the page: each tile shows the
-project's icon, activity dot, TODO % and first open item, and expands to its
-sessions and checklist.
+`docs/TODO.md` checkboxes. The tile grid is the page, Homarr-style: each tile
+shows the project name, its logo (or a deterministic emoji fallback), a status
+dot (green = running) and a small TODO stat; clicking expands the session list
+and the checklist.
 
 This repo's own task list is `docs/TODO.md` — one checkbox per item, kept pruned.
 

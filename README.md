@@ -88,7 +88,8 @@ standard names first and then the shallowest file (skipping `node_modules`,
 compliance, social…) and files over 96 KB are ignored; symlinks are never
 followed, so an icon must be a real file inside the project.
 The icon is embedded in `status.json` as a data URI (no extra file requests).
-Projects without one keep the text-only tile.
+Projects without a logo get a deterministic emoji instead (keyword-matched from the
+project name, else picked by hash from a small pool).
 
 ## GitHub link
 
