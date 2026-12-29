@@ -2,7 +2,11 @@
 
 Read-only "agent office" view: one page showing every Hermes and Codex session
 grouped by project, plus a progress bar per project counted from
-`docs/TODO.md` checkboxes.
+`docs/TODO.md` checkboxes. The tile grid is the page: each tile shows the
+project's icon, activity dot, TODO % and first open item, and expands to its
+sessions and checklist.
+
+This repo's own task list is `docs/TODO.md` — one checkbox per item, kept pruned.
 
 ## Hard rules
 
@@ -29,6 +33,23 @@ grouped by project, plus a progress bar per project counted from
   The UI must keep labelling it as estimated.
 - Unreadable Hermes DBs are reported (stderr + `status.json` `errors`), never
   silently dropped. Output dirs inside `~/.hermes` or `~/.codex` are refused.
+
+- **What counts as a project.** A card exists for any directory with sessions in
+  the window, a TODO list (`docs/TODO.md` or a `*todo*.md` fallback), or a real
+  git checkout directly under `~/Documents` (a directory, not a symlink, whose
+  `.git` dir/gitfile target has a `HEAD`). Icons come from the repo itself
+  (preferred names first, a project-named `*logo*` beats a stock favicon, ≤96 KB,
+  third-party marks skipped, symlinks and unreadable files never used) and are
+  embedded as data URIs in `status.json`.
+- **Deployment is the Unraid NAS.** The Mac runs `scripts/publish.sh` on a Hermes
+  cron (every 2 min) to publish `status.json` + `dashboard.html` into
+  `/Volumes/Projects/agent-dashboard-data`; the Unraid container
+  `agent-dashboard` (`python3 -m http.server 8787 --directory /data`, template
+  `my-agent-dashboard.xml`) serves that share on `http://192.168.1.69:8787/dashboard.html`.
+  `docker-compose.yml` is the local/dev variant only.
+- **No launching chats from the page.** A browser cannot reach the Hermes/Codex
+  CLIs, and `hermes desktop` on another machine opens that machine's own Hermes.
+  The page stays a read-only view; chats start in the desktop apps.
 
 ## Run
 
