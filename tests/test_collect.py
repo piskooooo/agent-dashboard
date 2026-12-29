@@ -3771,14 +3771,34 @@ out.focusSkipsTpin = !tpinA.focused && detA.focused === true;
 tpinA.focused = false; detA.focused = false;
 grid.querySelectorAll = sel => sel === '.tpin' ? [] : sel === '.ebtn' ? [tpinA, detA] : [];
 restoreFocus({cls: 'tpin', key: '/tmp/alpha'});
-grid.querySelectorAll = prevQ;
 out.focusTpinFallback = !tpinA.focused && detA.focused === true;
+// the Save button keeps its own focus identity (never collapses onto the detail Pin button)
+const gsaveA = {tagName: 'BUTTON', classList: mkCls('ebtn', 'gsave'), disabled: false,
+  dataset: {name: 'alpha', key: '/tmp/alpha', action: 'group'}, focus(){ gsaveA.focused = true; }};
+out.gsaveKey = focusKey(gsaveA).cls === 'gsave';
+tpinA.focused = false; detA.focused = false; gsaveA.focused = false;
+grid.querySelectorAll = sel => sel === '.gsave' ? [gsaveA] : [];
+restoreFocus(focusKey(gsaveA));
+out.gsaveRestores = gsaveA.focused === true && !detA.focused && !tpinA.focused;
+// an ebtn focus key never lands on the Save button when the Pin button is missing
+gsaveA.focused = false;
+grid.querySelectorAll = sel => sel === '.ebtn' ? [tpinA, gsaveA] : [];
+restoreFocus({cls: 'ebtn', name: 'alpha', key: '/tmp/alpha'});
+out.ebtnSkipsSave = !gsaveA.focused && !tpinA.focused;
+// a disabled tile tpin must not swallow the fallback to the mounted detail button
+tpinA.disabled = true; tpinA.focused = false; detA.focused = false;
+grid.querySelectorAll = sel => sel === '.tpin' ? [tpinA] : sel === '.ebtn' ? [tpinA, detA] : [];
+restoreFocus({cls: 'tpin', key: '/tmp/alpha'});
+out.disabledTpinFallback = !tpinA.focused && detA.focused === true;
+grid.querySelectorAll = prevQ;
 console.log(JSON.stringify(out));
 '''
     out = _run_template_node(html, body, data)
     assert out['handoffMoved'], out
     assert out['focusSkipsTpin'], out
     assert out['focusTpinFallback'], out
+    assert out['gsaveKey'] and out['gsaveRestores'] and out['ebtnSkipsSave'], out
+    assert out['disabledTpinFallback'], out
 
 
 if __name__ == '__main__':

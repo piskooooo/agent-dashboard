@@ -1288,6 +1288,8 @@ function focusKey(el){
   // The Pin/Unpin button is matched by stable project key (or name): its action flips on
   // success and a pinned Scratch project moves between the Scratch detail and its own card.
   if (el.classList.contains('tpin')) return {cls: 'tpin', key: el.dataset.key || ''};
+  // The Save button shares .ebtn classes with the detail Pin button: keep its own identity.
+  if (el.classList.contains('gsave')) return {cls: 'gsave', name: el.dataset.name || '', key: el.dataset.key || ''};
   if (el.classList.contains('ebtn'))
     return {cls: 'ebtn', name: el.dataset.name || '', key: el.dataset.key || ''};
   if (el.classList.contains('einput')) return {cls: 'einput', name: el.dataset.name || ''};
@@ -1314,11 +1316,13 @@ function restoreFocus(key){
     return;
   }
   for (const el of grid.querySelectorAll('.' + key.cls)){
-    // The tile's pin button shares data-key/data-name with the detail Pin/Unpin button and
-    // precedes it in the DOM: a detail-button focus key must never land on the tile 📌.
-    if (key.cls === 'ebtn' && el.classList && el.classList.contains('tpin')) continue;
+    // The tile's pin button and the Save button share data-key/data-name with the detail
+    // Pin/Unpin button and precede/follow it: a detail-button focus key must never land on them.
+    if (key.cls === 'ebtn' && el.classList
+        && (el.classList.contains('tpin') || el.classList.contains('gsave'))) continue;
     if (key.cls === 'ebtn' && (key.key ? ((el.dataset.key || '') !== key.key)
                                         : ((el.dataset.name || '') !== key.name))) continue;
+    if (key.cls === 'gsave' && (el.dataset.name || '') !== key.name) continue;
     if (key.cls === 'einput' && (el.dataset.name || '') !== key.name) continue;
     if (key.cls === 'tpin' && (el.dataset.key || '') !== key.key) continue;
     if (key.cls === 'ghead' && (el.dataset.sid || '') !== key.sid) continue;
@@ -1335,7 +1339,8 @@ function restoreFocus(key){
         d = (d.parentElement && d.parentElement.closest) ? d.parentElement.closest('details') : null;
       }
     }
-    if (!el.disabled && typeof el.focus === 'function') el.focus();
+    if (el.disabled) continue;   // a disabled match must not swallow a later/fallback one
+    if (typeof el.focus === 'function') el.focus();
     return;
   }
   if (key.cls === 'tpin'){
