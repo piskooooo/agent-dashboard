@@ -52,6 +52,13 @@ This repo's own task list is `docs/TODO.md` — one checkbox per item, kept prun
   `/mnt/user/Projects/agent-dashboard-config`, which the collector reads via
   `AGENT_DASHBOARD_OVERRIDES` and prefers over `projects.json` for pin/group.
   `docker-compose.yml` is the local/dev variant only (static).
+- **Group paths and collapsible sections are UI-only state.** A `group` value is a `/`
+  separated path ("Parent/Child", segments trimmed); the grid renders nested sections, an
+  `Ungrouped` heading when any group exists, and `<button class="ghead">` headers that
+  collapse their section. Open/closed state lives in the browser's `localStorage`
+  (`agent-dashboard.collapsed`) — never write it into `overrides.json`. Tile pin buttons are
+  `.ebtn.tpin` siblings inside `.tw` (never nested inside the tile button); the group editor
+  is an explicit Save button + `<datalist>` picker — typing or blur never posts.
 
 ## Run
 

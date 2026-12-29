@@ -55,7 +55,9 @@
   .tile:focus-visible{outline:2px solid #4c6fa8;outline-offset:2px}
   .tile.run{border-color:rgba(74,222,128,.45);box-shadow:0 0 0 1px rgba(74,222,128,.10),0 0 22px -12px rgba(74,222,128,.55)}
   .tile.open{border-color:rgba(74,222,128,.75)}
-  .tile.has-pin .name{padding:0 14px}
+  .tw{position:relative;display:flex;min-width:0}
+  .tw .tile{flex:1}
+  .tw .tile .name{padding:0 16px 0 0}
   .tile .name{font-size:14px;font-weight:700;letter-spacing:-.01em;line-height:1.2;max-width:100%;
     overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
   .tile .tart{flex:1;display:flex;align-items:center;justify-content:center;width:100%;min-height:0;padding:4px 0}
@@ -63,7 +65,12 @@
   .tile .tart .ico.emo{font-size:38px;line-height:1;display:inline-flex;align-items:center;justify-content:center;background:transparent}
   .tile .tfoot{display:flex;align-items:center;justify-content:space-between;width:100%;gap:6px;padding:0 2px;min-height:12px}
   .tile .tstat.pct{color:var(--hermes)}
-  .tile .pin{position:absolute;top:8px;right:8px;font-size:10px;line-height:1;opacity:.85;pointer-events:none}
+  .tpin{position:absolute;top:5px;right:5px;width:22px;height:22px;padding:0;display:inline-flex;
+    align-items:center;justify-content:center;font-size:10px;line-height:1;border-radius:6px;
+    border:1px solid transparent;background:transparent;color:inherit;cursor:pointer;opacity:.35;z-index:2}
+  .tpin:hover{opacity:.9;background:var(--card-h);border-color:var(--line)}
+  .tpin.on{opacity:1;background:rgba(62,207,178,.14);border-color:rgba(62,207,178,.45)}
+  .ebtn.tpin:disabled{opacity:.18;cursor:default}
   .cedit{display:flex;gap:8px;align-items:center;margin:8px 0 2px}
   .ebtn{background:var(--card-h);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:4px 9px;font-size:11.5px;cursor:pointer}
   .ebtn:hover{border-color:#4c6fa8}
@@ -559,15 +566,27 @@ function lockEditorToPublished(){
   for (const b of grid.querySelectorAll('.ebtn')){
     const on = pinned.some(p => p.name === b.dataset.name);
     b.disabled = true;
+    const cl = b.classList;
+    if (cl && cl.contains('gsave')) continue;          // Save stays "Save"; only disabled
+    if (cl && cl.contains('tpin')){
+      // Tile pin button: icon state, not a text label.
+      const q = projects.find(x => x.name === b.dataset.name);
+      const pinLabel = on ? 'Unpin' : 'Pin';
+      b.dataset.action = on ? 'unpin' : 'pin';
+      if (typeof b.setAttribute === 'function'){
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        b.setAttribute('title', pinLabel);
+        b.setAttribute('aria-label', pinLabel + ' ' + displayName(q || {name: b.dataset.name}));
+      }
+      if (typeof cl.toggle === 'function') cl.toggle('on', on);
+      continue;
+    }
     b.textContent = on ? 'Unpin' : 'Pin';
     b.dataset.action = on ? 'unpin' : 'pin';
   }
   for (const tile of grid.querySelectorAll('.tile[data-key]')){
     const on = pinnedKeys.has(tile.dataset.key);
     tile.classList.toggle('has-pin', on);
-    const marker = tile.querySelector('.pin');
-    if (!on && marker) marker.remove();
-    if (on && !marker) tile.insertAdjacentHTML('beforeend', pinMarker);
   }
 }
 function loseApiAuthority(){
@@ -779,12 +798,29 @@ function sparkHtml(p){
     <div class="spark">${vals.map(v => `<span class="sbar" title="${esc(v.d + ': ' + v.n + ' session' + (v.n === 1 ? '' : 's'))}" style="height:${Math.max(2, Math.round(18 * v.n / max))}px"></span>`).join('')}</div></div>`;
 }
 
-function detailHtml(p){
+// Existing group paths offered in the picker: every ancestor prefix of a used group.
+function groupChoices(names){
+  const out = new Set();
+  const add = v => {
+    const segs = groupSegments(v);
+    for (let i = 1; i <= segs.length; i++) out.add(groupPath(segs.slice(0, i)));
+  };
+  if (editStateReady() && editCfg && editCfg.group && typeof editCfg.group === 'object')
+    for (const v of Object.values(editCfg.group)) add(v);
+  for (const v of names || []) add(v);
+  return [...out].sort((a, b) => a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0));
+}
+function findGroupInput(name){
+  for (const inp of grid.querySelectorAll('.einput')) if ((inp.dataset.name || '') === name) return inp;
+  return null;
+}
+function detailHtml(p, groupNames){
   const td = p.todo || {};
   const hasList = td.file && td.pct != null;
   const ready = editStateReady();
   const gval = ready ? editGroupOf(p.name) : (p.group || '');
   const dis = ready ? '' : ' disabled';
+  const picker = groupChoices(groupNames);
   const todoBlock = hasList
     ? `<div class="dbar"><i style="width:${td.pct}%"></i></div>
        <div class="todosub"><span>${td.done} done · ${td.open} left</span><span>${esc(ago(p.last_at))}</span></div>`
@@ -805,7 +841,9 @@ function detailHtml(p){
     </div>
     <div class="cedit">
       <button class="ebtn" data-name="${esc(p.name)}" data-key="${esc(keyOf(p))}" data-action="${typeof p.pin === 'number' && p.pin >= 0 ? 'unpin' : 'pin'}"${dis}>${typeof p.pin === 'number' && p.pin >= 0 ? 'Unpin' : 'Pin'}</button>
-      <input class="einput" data-name="${esc(p.name)}" placeholder="group…" value="${esc(gval)}"${dis}>
+      <input class="einput" data-name="${esc(p.name)}" list="group-picker" placeholder="group…" value="${esc(gval)}"${dis}>
+      <button class="ebtn gsave" data-name="${esc(p.name)}" data-key="${esc(keyOf(p))}" data-action="group"${dis}>Save</button>
+      <datalist id="group-picker">${picker.map(o => `<option value="${esc(o)}"></option>`).join('')}</datalist>
     </div>${todoBlock}${sparkHtml(p)}${sessionInfo(p)}${todoList(td, JSON.stringify([keyOf(p), 'done']))}`;
 }
 
@@ -843,7 +881,6 @@ function scratchTileHtml(scratchProjects, scratchTile){
 }
 
 const keyOf = p => p.path || p.name;
-const pinMarker = '<span class="pin" aria-hidden="true" title="pinned">📌</span>';
 
 function tileHtml(p){
   const td = p.todo || {};
@@ -851,12 +888,16 @@ function tileHtml(p){
   const stat = hasList ? td.pct + '%' : (td.unreadable ? 'unreadable' : (td.file ? 'no checkboxes' : 'no list'));
   const isOpen = expanded === keyOf(p);
   const isPinned = typeof p.pin === 'number' && p.pin >= 0;
-  return `<button class="tile ${p.running ? 'run' : ''} ${isOpen ? 'open' : ''} ${isPinned ? 'has-pin' : ''}" data-key="${esc(keyOf(p))}" aria-expanded="${isOpen}" title="${esc(p.name)}">
+  const dis = editStateReady() ? '' : ' disabled';
+  const pinState = isPinned ? 'Unpin' : 'Pin';
+  return `<div class="tw">
+  <button class="tile ${p.running ? 'run' : ''} ${isOpen ? 'open' : ''} ${isPinned ? 'has-pin' : ''}" data-key="${esc(keyOf(p))}" aria-expanded="${isOpen}" title="${esc(p.name)}">
     <span class="name">${esc(displayName(p))}</span>
     <span class="tart">${iconTag(p, 'ico')}</span>
-    ${isPinned ? pinMarker : ''}
     <span class="tfoot"><span class="tstat ${hasList ? 'pct' : ''}">${stat}</span><span class="dot" title="${p.running ? 'running' : 'idle'}"></span></span>
-  </button>`;
+  </button>
+  <button class="ebtn tpin${isPinned ? ' on' : ''}" type="button" data-name="${esc(p.name)}" data-key="${esc(keyOf(p))}" data-action="${isPinned ? 'unpin' : 'pin'}"${dis} title="${pinState}" aria-label="${pinState} ${esc(displayName(p))}" aria-pressed="${isPinned}">📌</button>
+</div>`;
 }
 
 const grid = document.getElementById('grid');
@@ -1009,9 +1050,10 @@ function buildGrid({projects, scratchProjects: allScratch}){
     }
   }
   let html = '';
+  const groupNames = projects.map(x => x.group);
   const tileBlock = p => {
     let out = tileHtml(p);
-    if (expanded === keyOf(p)) out += `<div class="detail ${p.running ? 'run' : ''}" role="region" aria-label="${esc(displayName(p))} details">${detailHtml(p)}</div>`;
+    if (expanded === keyOf(p)) out += `<div class="detail ${p.running ? 'run' : ''}" role="region" aria-label="${esc(displayName(p))} details">${detailHtml(p, groupNames)}</div>`;
     return out;
   };
   const heading = s => {
@@ -1083,7 +1125,7 @@ function reconcileExpanded(next, focusTarget, ctx, prev){
                         && typeof c.key === 'string' && c.key);
   if (expanded === SCRATCH_KEY){
     let moved = null;
-    if (focusTarget && focusTarget.cls === 'ebtn'){
+    if (focusTarget && (focusTarget.cls === 'ebtn' || focusTarget.cls === 'tpin')){
       moved = focusTarget.key
         ? next.projects.find(p => keyOf(p) === focusTarget.key)
         : next.projects.find(p => p.name === focusTarget.name);
@@ -1148,7 +1190,7 @@ function setRowOpen(btn, open){
   const d = did ? document.getElementById(did) : null;
   if (d) d.hidden = !open;
 }
-let editCfgTouched = false, suppressEditorChange = null;
+let editCfgTouched = false;
 loadEditCfg();
 grid.addEventListener('click', ev => {
   const btn = ev.target.closest && ev.target.closest('.ebtn');
@@ -1159,7 +1201,13 @@ grid.addEventListener('click', ev => {
     editCfgTouched = true;
     // The action was bound when the button was rendered, not inferred from mutable config:
     // a stale-looking Unpin button must never turn into a Pin when clicked.
-    saveEdit(btn.dataset.action === 'unpin' ? 'unpin' : 'pin', name, undefined, btn.dataset.key || '');
+    if (btn.dataset.action === 'group'){
+      const inp = findGroupInput(name);
+      if (!inp) return;
+      saveEdit('group', name, inp.value.trim());
+    } else {
+      saveEdit(btn.dataset.action === 'unpin' ? 'unpin' : 'pin', name, undefined, btn.dataset.key || '');
+    }
     return;
   }
   const srow = ev.target.closest('.srow');
@@ -1171,14 +1219,6 @@ grid.addEventListener('click', ev => {
   openSid = srow.dataset.sid;
 });
 
-grid.addEventListener('change', ev => {
-  const inp = ev.target.closest && ev.target.closest('.einput');
-  if (!inp || !inp.dataset.name) return;
-  if (inp === suppressEditorChange){ suppressEditorChange = null; return; }
-  if (!canEdit()) return;
-  editCfgTouched = true;
-  saveEdit('group', inp.dataset.name, inp.value.trim());
-});
 
 grid.addEventListener('click', ev => {
   const gh = ev.target.closest && ev.target.closest('.ghead');
@@ -1222,14 +1262,11 @@ document.addEventListener('keydown', ev => {
     handoff = null;
     expanded = null; openSid = null;
     viewChanged();
-    // Discard a focused editor draft and suppress its blur-triggered save before closing.
+    // Discard a focused editor draft before closing (typing never saves by itself).
     const a = document.activeElement;
     if (a && a.tagName === 'INPUT' && grid.contains(a)){
-      const cur = (a.classList && a.classList.contains('einput')) ? editGroupOf(a.dataset.name) : a.value;
-      suppressEditorChange = a;
-      a.value = cur;
+      if (a.classList && a.classList.contains('einput')) a.value = editGroupOf(a.dataset.name);
       a.blur();
-      setTimeout(() => { if (suppressEditorChange === a) suppressEditorChange = null; }, 0);
     }
     render();
   }
@@ -1250,6 +1287,7 @@ function focusKey(el){
   if (!el || !el.dataset || !el.classList) return null;
   // The Pin/Unpin button is matched by stable project key (or name): its action flips on
   // success and a pinned Scratch project moves between the Scratch detail and its own card.
+  if (el.classList.contains('tpin')) return {cls: 'tpin', key: el.dataset.key || ''};
   if (el.classList.contains('ebtn'))
     return {cls: 'ebtn', name: el.dataset.name || '', key: el.dataset.key || ''};
   if (el.classList.contains('einput')) return {cls: 'einput', name: el.dataset.name || ''};
@@ -1276,9 +1314,13 @@ function restoreFocus(key){
     return;
   }
   for (const el of grid.querySelectorAll('.' + key.cls)){
+    // The tile's pin button shares data-key/data-name with the detail Pin/Unpin button and
+    // precedes it in the DOM: a detail-button focus key must never land on the tile 📌.
+    if (key.cls === 'ebtn' && el.classList && el.classList.contains('tpin')) continue;
     if (key.cls === 'ebtn' && (key.key ? ((el.dataset.key || '') !== key.key)
                                         : ((el.dataset.name || '') !== key.name))) continue;
     if (key.cls === 'einput' && (el.dataset.name || '') !== key.name) continue;
+    if (key.cls === 'tpin' && (el.dataset.key || '') !== key.key) continue;
     if (key.cls === 'ghead' && (el.dataset.sid || '') !== key.sid) continue;
     if (key.cls === 'srow' && (el.dataset.sid || '') !== key.sid) continue;
     if (key.cls === 'tile' && (el.dataset.key || '') !== key.key) continue;
@@ -1295,6 +1337,16 @@ function restoreFocus(key){
     }
     if (!el.disabled && typeof el.focus === 'function') el.focus();
     return;
+  }
+  if (key.cls === 'tpin'){
+    // The tile tpin may have vanished (project folded into Scratch / moved): fall back to the
+    // matching detail or Scratch-row Pin/Unpin button by key.
+    for (const el of grid.querySelectorAll('.ebtn')){
+      if (el.classList && el.classList.contains('tpin')) continue;
+      if ((el.dataset.key || '') !== key.key) continue;
+      if (!el.disabled && typeof el.focus === 'function') el.focus();
+      return;
+    }
   }
 }
 function flushDeferred(dest){

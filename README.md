@@ -128,7 +128,9 @@ means no website links.
   "pin": ["homebase-crm", "fatcat.finance"] }
 ```
 
-In the page, open a project and use **Pin** and the **group** field — those call
+In the page, pin a project with the 📌 button on its tile (or the Pin/Unpin button in
+its expanded panel), and set its group in the expanded panel: type a name (or a nested
+path) and press **Save**, or pick an existing group from the field's dropdown. Those call
 `/api/overrides` (served by `serve.py`), which writes `overrides.json` in the container's `/cfg`
 mount (`/mnt/user/Projects/agent-dashboard-config`); the collector reads it on the next publish
 and it takes precedence over `projects.json` for pin and group. When the file is absent the
@@ -139,9 +141,14 @@ publish settles the migration — a missing sidecar is only editable when the pu
 is a verified `empty`. The controls stay disabled until a valid `/api/overrides` response has
 been applied, so the static/local copy stays read-only.
 
-`group` adds a section heading in the grid (groups sort alphabetically, ungrouped last).
-`pin` puts the listed projects first, in that order, with a 📌 marker (under a `Pinned`
-heading when groups are in use). The collector also keeps a small
+`group` adds a section heading in the grid. A group can be a nested path —
+`Fat Cat Finance/Real Estate` — which renders as nested sections (`/` separates levels,
+each level sorts alphabetically, and a parent's own projects come before its sub-sections).
+Projects without a group sit under an `Ungrouped` heading whenever any group exists.
+The Pinned, group and Ungrouped headings are buttons that collapse their section; open/closed
+state is remembered in the browser's `localStorage` (not in `overrides.json`).
+`pin` puts the listed projects first, in that order, under a `Pinned` heading when groups
+are in use. The collector also keeps a small
 history file in its cache dir (`$AGENT_DASHBOARD_CACHE_DIR/history.json`, default
 `~/Library/Caches/agent-dashboard/history.json`) with one row per day (sessions,
 todo totals, per-project counts keyed by path) so the expanded detail can draw a

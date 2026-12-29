@@ -15,9 +15,9 @@
 - [x] Swap the NAS container to serve.py + rw /cfg mount, publish, verify
 - [ ] Add browser-level regression tests for the template (fold/scroll preservation, filters
       remain; Chrome CDP hold/refusal and Pin/Group flows are already covered)
-- [ ] Pin button directly on each tile/icon (always visible, click pins/unpins without
+- [x] Pin button directly on each tile/icon (always visible, click pins/unpins without
       expanding; tile stays clickable to expand; no right-click context menu)
-- [ ] Group field: explicit Save button while typing, plus a picker of existing group names
+- [x] Group field: explicit Save button while typing, plus a picker of existing group names
 - [x] Clear visual separation between grouped sections and ungrouped projects
 - [x] Make the Pinned section and each group section collapsible (persist open/closed state)
 - [x] Tighten layout: cut the tile dead space and the large empty margins/space around and

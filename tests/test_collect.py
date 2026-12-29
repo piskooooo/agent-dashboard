@@ -1024,7 +1024,7 @@ def test_template():
     data['projects'][1]['pin'] = 0
     out2 = json.loads(subprocess.check_output(['node', '-e', js, json.dumps(data)]))
     g2 = out2['nodes']['grid']['innerHTML']
-    assert 'class="pin"' in g2 and '>Pinned<' in g2 and '>Alpha<' in g2
+    assert 'ebtn tpin on' in g2 and 'data-action="unpin"' in g2 and '>Pinned<' in g2 and '>Alpha<' in g2
     assert g2.index('>Pinned<') < g2.index('>Alpha<')
     assert 'v pct' in det['alpha <zz>']
     assert 'class="ebtn"' in det['alpha <zz>'] and 'class="einput"' in det['alpha <zz>']
@@ -1447,7 +1447,10 @@ def test_seed_overrides_validates_limits_and_protected_paths():
 
 def test_template_pin_hit_testing():
     css = TEMPLATE.read_text(encoding='utf-8')
-    assert 'pointer-events:none' in css.split('.tile .pin{', 1)[1].split('}', 1)[0]
+    # the tile pin control is a real button layered over the tile, not a decorative span
+    tpin = css.split('.tpin{', 1)[1].split('}', 1)[0]
+    assert 'position:absolute' in tpin and 'z-index:2' in tpin
+    assert '.tpin.on{' in css and '.tile .pin{' not in css
     assert '.ghead.stale{visibility:hidden}' in css
 
 
@@ -1766,8 +1769,7 @@ def test_template_editor_projection_deferral_and_seq():
       const escInp = {tagName: 'INPUT', dataset: {name: 'alpha'}, value: 'DRAFT',
         classList: {contains: c => c === 'einput'},
         closest: sel => sel === '.einput' ? escInp : null,
-        blur(){ escInp.blurred = true; document.activeElement = null;
-                nodes.grid.__l.change[0]({target: escInp}); docL.focusout[0](); }};
+        blur(){ escInp.blurred = true; document.activeElement = null; docL.focusout[0](); }};
       document.activeElement = escInp;
       nodes.grid.contains = x => x === escInp;
       docL.keydown[0]({key: 'Escape'});
@@ -1794,8 +1796,10 @@ def test_template_editor_projection_deferral_and_seq():
       fetchImpl = (url, opts) => { if (opts && opts.method === 'POST') guardPosts++; return Promise.reject(new Error('no net')); };
       const gbtn = {dataset: {name: 'alpha', action: 'pin'}, closest: sel => sel === '.ebtn' ? gbtn : null};
       nodes.grid.__l.click[0]({target: gbtn, stopPropagation(){}, preventDefault(){}});
+      const gsave = {dataset: {name: 'alpha', action: 'group'}, closest: sel => sel === '.ebtn' ? gsave : null};
+      nodes.grid.__l.click[0]({target: gsave, stopPropagation(){}, preventDefault(){}});
       const ginp = {dataset: {name: 'alpha'}, value: 'X', closest: sel => sel === '.einput' ? ginp : null};
-      nodes.grid.__l.change[0]({target: ginp});
+      nodes.grid.__l.click[0]({target: gsave, stopPropagation(){}, preventDefault(){}});
       await tick();
       out.guarded = guardPosts === 0;
       fetchImpl = guardFetch;
@@ -1830,7 +1834,6 @@ def test_template_editor_projection_deferral_and_seq():
         const tile = {dataset: {key: '/tmp/alpha'}, pinned: true,
           closest(sel){ return sel === '.tile' ? this : null; },
           classList: {toggle(c, on){ if (c === 'has-pin') tile.pinned = on; }},
-          marker: {remove(){ tile.marker = null; }},
           querySelector(sel){ return sel === '.pin' ? this.marker : null; }};
         const {contains, querySelectorAll} = grid;
         grid.contains = x => x === input;
@@ -1864,7 +1867,7 @@ def test_template_editor_projection_deferral_and_seq():
         await poll();
         Object.assign(input, {disabled: false, value: 'REC'});
         button.disabled = false; button.textContent = 'Unpin'; button.dataset.action = 'unpin';
-        tile.pinned = true; tile.marker = {remove(){ tile.marker = null; }};
+        tile.pinned = true;
         const beforePress = grid.innerHTML;
         function mountHeads(html){
           heads.length = 0;
@@ -1880,7 +1883,7 @@ def test_template_editor_projection_deferral_and_seq():
         winL.pointerdown[0]();
         deliver(refused);
         await reading;
-        out.pressLost = grid.innerHTML === beforePress && !tile.pinned && !tile.marker
+        out.pressLost = grid.innerHTML === beforePress && !tile.pinned
           && button.disabled && button.textContent === 'Pin' && button.dataset.action === 'pin'
           && input.disabled && input.value === '' && !canEdit();
         out.pressHeads = heads.some(h => h.textContent === 'Pinned') && heads.every(h => h.classList.has('stale'));
@@ -1891,13 +1894,13 @@ def test_template_editor_projection_deferral_and_seq():
         // Repeat with a click dispatched before the release timer runs.
         fetchImpl = guardFetch;
         await poll();
-        tile.pinned = true; tile.marker = {remove(){ tile.marker = null; }};
+        tile.pinned = true;
         fetchImpl = () => new Promise(resolve => { deliver = resolve; });
         const repeat = resyncEdit();
         winL.pointerdown[0]();
         deliver(refused);
         await repeat;
-        const mounted = grid.innerHTML === beforePress && !tile.marker && expanded === tile.dataset.key;
+        const mounted = grid.innerHTML === beforePress && !tile.pinned && expanded === tile.dataset.key;
         winL.pointerup[0]();
         grid.__l.click.forEach(fn => fn({target: tile}));
         await tick();
@@ -2089,7 +2092,11 @@ def test_template_editor_projection_deferral_and_seq():
       applyEdit({pin: ['alpha'], group: {}});
       out.draftAdmitted = canEdit() === true && deferredRender === true;
       const dinp = {dataset: {name: 'alpha'}, value: ' NEW ', closest: sel => sel === '.einput' ? dinp : null};
-      nodes.grid.__l.change[0]({target: dinp});
+      const dSave = {dataset: {name: 'alpha', action: 'group'}, closest: sel => sel === '.ebtn' ? dSave : null};
+      const qPrev = nodes.grid.querySelectorAll;
+      nodes.grid.querySelectorAll = sel => sel === '.einput' ? [dinp] : qPrev.call(nodes.grid, sel);
+      nodes.grid.__l.click[0]({target: dSave, stopPropagation(){}, preventDefault(){}});
+      nodes.grid.querySelectorAll = qPrev;
       await tick();
       out.draftPosted = !!draftPost && draftPost.action === 'group' && draftPost.value === 'NEW';
       document.activeElement = null;
@@ -3389,7 +3396,8 @@ def _run_template_node(html, body, data, extra_args=(), prefix=''):
     const window = {scrollY:0, scrollTo(){}, addEventListener(t,f){ (winL[t] ??= []).push(f); }};
     const location = {pathname:'/'};
     const setInterval = () => 0;
-    const fetch = () => Promise.reject(new Error('no network'));
+    let fetchImpl = () => Promise.reject(new Error('no network'));
+    const fetch = (...args) => fetchImpl(...args);
     ''' + prefix + script + '\n' + body
     try:
         out = subprocess.run(['node', '-e', stub, json.dumps(data), *extra_args],
@@ -3598,6 +3606,179 @@ console.log(JSON.stringify({
     for bad in ('{}', 'null', '{"a":1}', '[1, null, {"x": 2}]'):
         o = cold({COLLAPSE_KEY: bad})
         assert len(o['heads']) == 7 and all(h[2] == 'true' for h in o['heads']), (bad, o['heads'])
+
+
+def test_template_tile_pin_button():
+    data = _section_snapshot()
+    html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
+    body = r'''
+const out = {};
+const D = JSON.parse(process.argv[1]);
+const g = nodes.grid.innerHTML;
+out.twCount = (g.match(/<div class="tw">/g) || []).length;
+const blockOf = k => g.split('<div class="tw">').slice(1).find(b => b.includes('data-key="' + k + '"')) || '';
+const solo = blockOf('/tmp/solo'), pinned = blockOf('/tmp/pinned');
+out.soloTile = solo.includes('<button class="tile ');
+out.soloPin = solo.includes('<button class="ebtn tpin" type="button" data-name="solo" data-key="/tmp/solo" data-action="pin" disabled');
+out.hasLabel = solo.includes('aria-label="Pin solo"') && solo.includes('aria-pressed="false"');
+out.pinnedPin = pinned.includes('class="ebtn tpin on"') && pinned.includes('data-action="unpin" disabled')
+  && pinned.includes('aria-pressed="true"');
+out.noOldMarker = !g.includes('class="pin"');
+out.sibling = solo.indexOf('</button>') >= 0 && solo.indexOf('</button>') < solo.indexOf('class="ebtn tpin"');
+apiReady = true; editPainted = true; editUnconfirmed = false;
+editCfg = {pin: [], group: {}};
+let posts = [];
+fetchImpl = (url, opts) => { posts.push(JSON.parse(opts.body));
+  return Promise.resolve({ok: true, status: 200, json: async () => ({pin: ['solo'], group: {}})}); };
+const tpin = {dataset: {name: 'solo', key: '/tmp/solo', action: 'pin'},
+  closest: sel => sel === '.ebtn' ? tpin : null};
+expanded = null;
+for (const fn of grid.__l.click) fn({target: tpin, stopPropagation(){}, preventDefault(){}});
+await new Promise(r => setTimeout(r, 5));
+out.pinPosted = posts.length === 1 && posts[0].action === 'pin' && posts[0].name === 'solo';
+out.didNotExpand = expanded === null;
+posts = [];
+const unpin = {dataset: {name: 'alpha', key: '/tmp/alpha', action: 'unpin'},
+  closest: sel => sel === '.ebtn' ? unpin : null};
+for (const fn of grid.__l.click) fn({target: unpin, stopPropagation(){}, preventDefault(){}});
+await new Promise(r => setTimeout(r, 5));
+out.unpinPosted = posts.length === 1 && posts[0].action === 'unpin' && posts[0].name === 'alpha';
+fetchImpl = () => Promise.reject(new Error('no network'));
+S = JSON.parse(JSON.stringify(D));
+const mkCls = (...n) => { const s = new Set(n);
+  return {contains: x => s.has(x), add: x => s.add(x), remove: x => s.delete(x),
+    toggle: (x, on) => { if (on) s.add(x); else s.delete(x); }, has: x => s.has(x)}; };
+const mkTpin = (name, on) => {
+  const el = {dataset: {name, action: on ? 'unpin' : 'pin'}, disabled: false, attrs: {},
+    setAttribute(k, v){ el.attrs[k] = v; },
+    classList: mkCls('ebtn', 'tpin', ...(on ? ['on'] : []))};
+  return el;
+};
+const a = mkTpin('pinned', false), b = mkTpin('solo', true);
+const prevQ = grid.querySelectorAll;
+grid.querySelectorAll = sel => sel === '.ebtn' ? [a, b] : [];
+lockEditorToPublished();
+grid.querySelectorAll = prevQ;
+out.lockTpin = a.disabled && b.disabled && a.dataset.action === 'unpin'
+  && a.attrs['aria-pressed'] === 'true' && a.classList.contains('on')
+  && b.dataset.action === 'pin' && b.attrs['aria-pressed'] === 'false' && !b.classList.contains('on');
+console.log(JSON.stringify(out));
+'''
+    out = _run_template_node(html, body, data)
+    assert out['twCount'] == 9, out['twCount']
+    assert out['soloTile'] and out['soloPin'] and out['hasLabel'] and out['pinnedPin']
+    assert out['noOldMarker'] and out['sibling']
+    assert out['pinPosted'] and out['didNotExpand'] and out['unpinPosted']
+    assert out['lockTpin']
+
+
+def test_template_group_save_and_picker():
+    data = _section_snapshot()
+    html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
+    body = r'''
+const out = {};
+const D = JSON.parse(process.argv[1]);
+apiReady = true; editPainted = true; editUnconfirmed = false;
+editCfg = {pin: [], group: {b1: 'Work/Alpha', b2: 'Work/Alpha/Deep', b3: 'Work/Beta', b4: 'Work', b5: 'Solo'}};
+const m0 = buildProjects(D);
+const solo = m0.projects.find(p => p.name === 'solo');
+const d = detailHtml(solo, m0.projects.map(p => p.group));
+out.saveBtn = d.includes('<button class="ebtn gsave" data-name="solo" data-key="/tmp/solo" data-action="group">Save</button>');
+out.input = d.includes('<input class="einput" data-name="solo" list="group-picker" placeholder="group…" value="">');
+out.picker = d.includes('<datalist id="group-picker">');
+out.options = d.match(/<option value="[^"]*"><\/option>/g) || [];
+const d2 = detailHtml(solo, ['A & "B"', 'X/Y']);
+out.escOpts = d2.includes('<option value="A &amp; &quot;B&quot;"></option>')
+  && d2.includes('<option value="X/Y"></option>') && d2.includes('<option value="X"></option>');
+out.noChangeListener = !(grid.__l.change || []).length;
+let posts = [];
+fetchImpl = (url, opts) => { posts.push(JSON.parse(opts.body));
+  return Promise.resolve({ok: true, status: 200, json: async () => ({pin: [], group: {solo: 'Work/Docs'}})}); };
+const inp = {dataset: {name: 'solo'}, value: '  Work/Docs  '};
+const prevQ = grid.querySelectorAll;
+grid.querySelectorAll = sel => sel === '.einput' ? [inp] : [];
+const sbtn = {dataset: {name: 'solo', key: '/tmp/solo', action: 'group'},
+  closest: sel => sel === '.ebtn' ? sbtn : null};
+for (const fn of grid.__l.click) fn({target: sbtn, stopPropagation(){}, preventDefault(){}});
+await new Promise(r => setTimeout(r, 5));
+out.savePosted = posts.length === 1 && posts[0].action === 'group' && posts[0].name === 'solo'
+  && posts[0].value === 'Work/Docs';
+grid.querySelectorAll = prevQ;
+posts = [];
+const inp2 = {dataset: {name: 'solo'}, value: ' Team/Sub ',
+  closest: sel => sel === '.einput' ? inp2 : null};
+// typing / Enter / change without pressing Save never posts (datalist keeps its own Enter)
+let prevented = false;
+for (const fn of (grid.__l.keydown || [])) fn({key: 'Enter', target: inp2, preventDefault(){ prevented = true; }});
+if ((grid.__l.change || []).length) for (const fn of grid.__l.change) fn({target: inp2});
+await new Promise(r => setTimeout(r, 5));
+out.changeSilent = !prevented && posts.length === 0;
+apiReady = false; editPainted = false;
+grid.querySelectorAll = sel => sel === '.einput' ? [inp] : [];
+for (const fn of grid.__l.click) fn({target: sbtn, stopPropagation(){}, preventDefault(){}});
+grid.querySelectorAll = prevQ;
+await new Promise(r => setTimeout(r, 5));
+out.guarded = posts.length === 0;
+console.log(JSON.stringify(out));
+'''
+    out = _run_template_node(html, body, data)
+    assert out['saveBtn'] and out['input'] and out['picker'], out
+    opts = [o.split('"')[1] for o in out['options']]
+    assert opts == ['Solo', 'Work', 'Work/Alpha', 'Work/Alpha/Deep', 'Work/Beta'], opts
+    assert out['escOpts']
+    assert out['noChangeListener']
+    assert out['savePosted']
+    assert out['changeSilent'] and out['guarded'], out
+
+
+def test_template_tpin_handoff_and_focus():
+    data = _section_snapshot()
+    todo = {'file': None, 'done': 0, 'open': 0, 'total': 0, 'pct': None,
+            'first_open': None, 'items_truncated': False, 'items': []}
+    data['projects'].append({'name': 'scratchy', 'path': '/private/tmp/scratchy', 'running': 0,
+                             'last_at': None, 'hermes_total': 0, 'codex_total': 0,
+                             'todo': dict(todo), 'hermes': [], 'codex': [], 'pin': 0})
+    html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
+    body = r'''
+const out = {};
+const D = JSON.parse(process.argv[1]);
+const mkCls = (...n) => { const s = new Set(n);
+  return {contains: x => s.has(x), add: x => s.add(x), remove: x => s.delete(x),
+    toggle: (x, on) => { if (on) s.add(x); else s.delete(x); }, has: x => s.has(x)}; };
+apiReady = true; editUnconfirmed = false; editPainted = true;
+editCfg = {pin: ['scratchy'], group: {}};
+S = JSON.parse(JSON.stringify(D));
+expanded = '/private/tmp/scratchy';
+render();
+const prev = model;
+editCfg = {pin: [], group: {}};
+const next = buildProjects(S);
+reconcileExpanded(next, {cls: 'tpin', key: '/private/tmp/scratchy', name: 'scratchy'},
+  {action: 'unpin', key: '/private/tmp/scratchy', epoch: viewEpoch}, prev);
+out.handoffMoved = expanded === SCRATCH_KEY && !!handoff && handoff.tile === SCRATCH_KEY
+  && foldedRevealKey === '/private/tmp/scratchy';
+expanded = null; handoff = null; viewChanged();
+// a repaint refocuses the detail Pin button, never the tile pin sibling listed before it
+const tpinA = {tagName: 'BUTTON', classList: mkCls('ebtn', 'tpin'), disabled: false,
+  dataset: {name: 'alpha', key: '/tmp/alpha', action: 'unpin'}, focus(){ tpinA.focused = true; }};
+const detA = {tagName: 'BUTTON', classList: mkCls('ebtn'), disabled: false,
+  dataset: {name: 'alpha', key: '/tmp/alpha', action: 'unpin'}, focus(){ detA.focused = true; }};
+const prevQ = grid.querySelectorAll;
+grid.querySelectorAll = sel => sel === '.ebtn' ? [tpinA, detA] : [];
+restoreFocus({cls: 'ebtn', name: 'alpha', key: '/tmp/alpha'});
+out.focusSkipsTpin = !tpinA.focused && detA.focused === true;
+// a tpin focus key falls back to the matching detail button when no tile tpin is mounted
+tpinA.focused = false; detA.focused = false;
+grid.querySelectorAll = sel => sel === '.tpin' ? [] : sel === '.ebtn' ? [tpinA, detA] : [];
+restoreFocus({cls: 'tpin', key: '/tmp/alpha'});
+grid.querySelectorAll = prevQ;
+out.focusTpinFallback = !tpinA.focused && detA.focused === true;
+console.log(JSON.stringify(out));
+'''
+    out = _run_template_node(html, body, data)
+    assert out['handoffMoved'], out
+    assert out['focusSkipsTpin'], out
+    assert out['focusTpinFallback'], out
 
 
 if __name__ == '__main__':
