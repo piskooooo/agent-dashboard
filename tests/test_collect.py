@@ -1870,7 +1870,7 @@ def test_template_editor_projection_deferral_and_seq():
           heads.length = 0;
           // HTML input preprocessing happens before attributes are tokenized.
           html = html.replace(/\\r\\n?/g, '\\n');
-          for (const [, kind, group, sid, textContent] of html.matchAll(/class="ghead" data-kind="([^"]+)" data-group="([^"]+)"(?: data-sid="([^"]+)")?>([^<]+)/g))
+          for (const [, kind, group, sid, textContent] of html.matchAll(/data-kind="([^"]+)" data-group="([^"]+)" data-sid="([^"]+)" data-depth="\\d+" aria-expanded="(?:true|false)">([^<]+)</g))
             heads.push({dataset: {kind, group, sid}, textContent, classList: new Set()});
         }
         mountHeads(beforePress);
@@ -3327,6 +3327,277 @@ def test_load_repo_url_follows_worktrees():
         wt = Path(d) / 'wt'
         run('git', '-C', str(repo), 'worktree', 'add', '-q', str(wt), '-b', 'x')
         assert collect.load_repo_url(wt) == 'https://github.com/o/r'
+
+
+COLLAPSE_KEY = 'agent-dashboard.collapsed'
+
+
+def _collapse_sid(group):
+    return 'group:' + '-'.join(format(ord(c), 'x') for c in group)
+
+
+def _section_snapshot():
+    todo = {'file': None, 'done': 0, 'open': 0, 'total': 0, 'pct': None,
+            'first_open': None, 'items_truncated': False, 'items': []}
+
+    def proj(name, group='', pin=None):
+        p = {'name': name, 'path': '/tmp/' + name, 'running': 0, 'last_at': None,
+             'hermes_total': 0, 'codex_total': 0, 'todo': dict(todo), 'hermes': [], 'codex': []}
+        if group:
+            p['group'] = group
+        if pin is not None:
+            p['pin'] = pin
+        return p
+
+    return {
+        'generated_at': '2026-01-02T03:04:05+00:00',
+        'window_days': 7,
+        'errors': [],
+        'totals': {'projects': 9, 'hermes_sessions': 0, 'codex_sessions': 0, 'running': 0,
+                   'todo_done': 0, 'todo_total': 0},
+        'projects': [
+            proj('loose1'),
+            proj('alpha', 'Work/Alpha'),
+            proj('deep', 'Work/Alpha/Deep'),
+            proj('beta', 'Work/Beta'),
+            proj('beta2', ' Work / Beta '),
+            proj('root', 'Work'),
+            proj('solo', 'Solo'),
+            proj('loose2'),
+            proj('pinned', 'Work/Alpha', pin=0),
+        ],
+    }
+
+
+def _run_template_node(html, body, data, extra_args=(), prefix=''):
+    if shutil.which('node') is None:
+        raise unittest.SkipTest('Node.js not found')
+    script = html.split('<script>')[1].split('</script>')[0]
+    stub = '''const nodes = {'status-data':{textContent:process.argv[1]}};
+    function el(id){
+      const e = {id, textContent:'', innerHTML:'', hidden:false, scrollTop:0, __l:{},
+        querySelectorAll(){return [];}, querySelector(){return null;}, contains(){return false;},
+        classList:{add(){},remove(){},toggle(){},contains(){return false;}}};
+      e.addEventListener = (t,f) => { (e.__l[t] ??= []).push(f); };
+      return e;
+    }
+    const docL = {}, winL = {};
+    const document = {getElementById:id => nodes[id] ??= el(id),
+      addEventListener(t,f){ (docL[t] ??= []).push(f); }, activeElement: null};
+    document.getElementById('listFilter').value = 'all';
+    document.getElementById('sort').value = 'recent';
+    const window = {scrollY:0, scrollTo(){}, addEventListener(t,f){ (winL[t] ??= []).push(f); }};
+    const location = {pathname:'/'};
+    const setInterval = () => 0;
+    const fetch = () => Promise.reject(new Error('no network'));
+    ''' + prefix + script + '\n' + body
+    try:
+        out = subprocess.run(['node', '-e', stub, json.dumps(data), *extra_args],
+                             check=True, capture_output=True, text=True, timeout=30)
+    except subprocess.CalledProcessError as exc:
+        raise AssertionError(f'node failed ({exc.returncode}): {exc.stderr[-2000:]}') from None
+    return json.loads(out.stdout)
+
+
+HEADS_RE = (r'/<button class="ghead"[^>]*data-kind="([^"]+)"[^>]*data-group="([^"]+)"[^>]*'
+            r'data-sid="([^"]+)"[^>]*data-depth="(\d+)"[^>]*aria-expanded="(true|false)"[^>]*>([^<]*)</g')
+
+
+def _parse_heads_js():
+    return ('''const parseHeads = h => {
+  const res = [];
+  const re = ''' + HEADS_RE + ''';
+  let m;
+  while ((m = re.exec(h))) res.push({kind: m[1], group: m[2], sid: m[3], depth: +m[4], open: m[5], text: m[6]});
+  return res;
+};
+''')
+
+
+def test_template_subgroup_sections():
+    data = _section_snapshot()
+    html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
+    body = _parse_heads_js() + r'''
+const out = {};
+const g1 = nodes.grid.innerHTML;
+out.heads = parseHeads(g1).map(h => [h.kind, h.text, h.depth, h.sid, h.group]);
+out.alphaSid = sectionId('group', 'Work/Alpha');
+out.order = ['>Pinned<', 'data-key="/tmp/pinned"', '>Solo<', 'data-key="/tmp/solo"', '>Work<',
+             'data-key="/tmp/root"', '>Alpha<', 'data-key="/tmp/alpha"', '>Deep<',
+             'data-key="/tmp/deep"', '>Beta<', 'data-key="/tmp/beta"', 'data-key="/tmp/beta2"',
+             '>Ungrouped<', 'data-key="/tmp/loose1"']
+  .map(s => g1.indexOf(s));
+out.orderedAsc = out.order.every((v, i, a) => v >= 0 && (i === 0 || v > a[i - 1]));
+out.betaOnce = (g1.match(/>Beta</g) || []).length === 1;
+const D = JSON.parse(process.argv[1]);
+const flat = JSON.parse(JSON.stringify(D));
+flat.generated_at = '2026-01-02T03:04:06+00:00';
+flat.projects = flat.projects.map(p => Object.assign({}, p, {group: '', pin: null}));
+out.flatApplied = applyStatus(flat);
+const g2 = nodes.grid.innerHTML;
+out.flatNoHead = !g2.includes('class="ghead"') && !g2.includes('>Ungrouped<')
+  && g2.includes('data-key="/tmp/loose1"');
+applyStatus(Object.assign({}, D, {generated_at: '2026-01-02T03:04:07+00:00'}));
+const fakeHeads = [
+  {dataset: {kind: 'group', group: 'Work/Alpha', sid: sectionId('group', 'Work/Alpha')}, classList: new Set()},
+  {dataset: {kind: 'group', group: 'Work/Alpha/Deep', sid: sectionId('group', 'Work/Alpha/Deep')}, classList: new Set()},
+  {dataset: {kind: 'group', group: 'Work/Ghost', sid: sectionId('group', 'Work/Ghost')}, classList: new Set()},
+  {dataset: {kind: 'pinned', group: 'Pinned', sid: 'pinned'}, classList: new Set()},
+  {dataset: {kind: 'ungrouped', group: 'Ungrouped', sid: 'ungrouped'}, classList: new Set()},
+];
+const prevQ = grid.querySelectorAll;
+grid.querySelectorAll = sel => sel === '.ghead' ? fakeHeads : [];
+lockEditorToPublished();
+grid.querySelectorAll = prevQ;
+out.stale = fakeHeads.map(h => h.classList.has('stale'));
+console.log(JSON.stringify(out));
+'''
+    out = _run_template_node(html, body, data)
+    assert [h[:3] for h in out['heads']] == [
+        ['pinned', 'Pinned', 0], ['group', 'Solo', 0], ['group', 'Work', 0],
+        ['group', 'Alpha', 1], ['group', 'Deep', 2], ['group', 'Beta', 1],
+        ['ungrouped', 'Ungrouped', 0],
+    ], out['heads']
+    assert out['heads'][3][3] == out['alphaSid'] and out['heads'][3][4] == 'Work/Alpha'
+    assert out['heads'][4][4] == 'Work/Alpha/Deep'
+    assert out['orderedAsc'] and out['betaOnce'] and out['flatApplied'] and out['flatNoHead']
+    assert out['stale'] == [False, False, True, False, False], out['stale']
+
+
+def test_template_sections_collapse_and_persist():
+    data = _section_snapshot()
+    html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
+    prefix = r'''
+const __lsStore = new Map(Object.entries(JSON.parse(process.argv[2] || '{}')));
+window.localStorage = {getItem: k => (__lsStore.has(k) ? __lsStore.get(k) : null),
+  setItem: (k, v) => { __lsStore.set(k, String(v)); }};
+function __lsDump(){ return Object.fromEntries(__lsStore); }
+'''
+    body = _parse_heads_js() + r'''
+const out = {};
+const has = k => nodes.grid.innerHTML.includes('data-key="' + k + '"');
+const stored = () => JSON.parse(__lsDump()[COLLAPSE_KEY] || '[]');
+const clickHead = sid => {
+  const head = {dataset: {sid}, closest: sel => sel === '.ghead' ? head : null};
+  for (const fn of grid.__l.click) fn({target: head, preventDefault(){}, stopPropagation(){}});
+};
+clickHead(sectionId('group', 'Work'));
+out.work = {heads: parseHeads(nodes.grid.innerHTML).map(h => [h.kind, h.text, h.open]),
+  root: has('/tmp/root'), alpha: has('/tmp/alpha'), beta: has('/tmp/beta'), deep: has('/tmp/deep'),
+  alphaHead: nodes.grid.innerHTML.includes('>Alpha<'), betaHead: nodes.grid.innerHTML.includes('>Beta<'),
+  deepHead: nodes.grid.innerHTML.includes('>Deep<'),
+  solo: has('/tmp/solo'), loose: has('/tmp/loose1'), stored: stored()};
+clickHead(sectionId('group', 'Work'));
+out.workReopened = {root: has('/tmp/root'), alpha: has('/tmp/alpha'), deep: has('/tmp/deep'), stored: stored()};
+clickHead(sectionId('group', 'Work/Alpha'));
+out.alphaOnly = {root: has('/tmp/root'), alpha: has('/tmp/alpha'), beta: has('/tmp/beta'),
+  deep: has('/tmp/deep'), deepHead: nodes.grid.innerHTML.includes('>Deep<'),
+  workOpen: parseHeads(nodes.grid.innerHTML).find(h => h.text === 'Work').open,
+  alphaOpen: parseHeads(nodes.grid.innerHTML).find(h => h.text === 'Alpha').open,
+  stored: stored()};
+clickHead(sectionId('group', 'Work/Alpha'));
+clickHead('pinned');
+out.pinnedClosed = {pinned: has('/tmp/pinned'), solo: has('/tmp/solo'),
+  open: parseHeads(nodes.grid.innerHTML).find(h => h.kind === 'pinned').open, stored: stored()};
+clickHead('ungrouped');
+out.ungroupedClosed = {loose1: has('/tmp/loose1'), loose2: has('/tmp/loose2'),
+  open: parseHeads(nodes.grid.innerHTML).find(h => h.kind === 'ungrouped').open, stored: stored()};
+expanded = '/tmp/root';
+render();
+out.detailBefore = nodes.grid.innerHTML.includes('role="region"');
+clickHead(sectionId('group', 'Work'));
+out.detailCollapsed = !has('/tmp/root') && !nodes.grid.innerHTML.includes('role="region"')
+  && expanded === '/tmp/root';
+clickHead(sectionId('group', 'Work'));
+out.detailRestored = has('/tmp/root') && nodes.grid.innerHTML.includes('role="region"');
+expanded = null;
+render();
+pinnedRevealKey = expanded = '/tmp/pinned';
+revealEpoch = viewEpoch;
+render();
+out.reveal = {pinned: has('/tmp/pinned'),
+  open: parseHeads(nodes.grid.innerHTML).find(h => h.kind === 'pinned').open,
+  stored: stored(), pinnedRevealKey: pinnedRevealKey};
+// an explicit collapse of the revealed section sticks across the next render/poll paint
+clickHead('pinned');
+out.revealCollapsed = {pinned: has('/tmp/pinned'), expanded: expanded,
+  open: parseHeads(nodes.grid.innerHTML).find(h => h.kind === 'pinned').open, stored: stored()};
+render();
+out.revealCollapseSticks = !has('/tmp/pinned')
+  && parseHeads(nodes.grid.innerHTML).find(h => h.kind === 'pinned').open === 'false';
+// a fresh reveal instance opens it once again
+expanded = null;
+viewChanged();
+render();
+pinnedRevealKey = expanded = '/tmp/pinned';
+revealEpoch = viewEpoch;
+render();
+out.revealAgain = {pinned: has('/tmp/pinned'),
+  open: parseHeads(nodes.grid.innerHTML).find(h => h.kind === 'pinned').open, stored: stored()};
+console.log(JSON.stringify(out));
+'''
+    out = _run_template_node(html, body, data, extra_args=('{}',), prefix=prefix)
+    work_sid, alpha_sid = _collapse_sid('Work'), _collapse_sid('Work/Alpha')
+    assert out['work']['heads'] == [['pinned', 'Pinned', 'true'], ['group', 'Solo', 'true'],
+                                    ['group', 'Work', 'false'], ['ungrouped', 'Ungrouped', 'true']], out['work']['heads']
+    assert out['work']['root'] is False and out['work']['alpha'] is False and out['work']['beta'] is False
+    assert out['work']['deep'] is False and out['work']['alphaHead'] is False
+    assert out['work']['betaHead'] is False and out['work']['deepHead'] is False
+    assert out['work']['solo'] and out['work']['loose']
+    assert out['work']['stored'] == [work_sid]
+    assert out['workReopened'] == {'root': True, 'alpha': True, 'deep': True, 'stored': []}, out['workReopened']
+    assert out['alphaOnly'] == {'root': True, 'alpha': False, 'beta': True, 'deep': False,
+                                'deepHead': False, 'workOpen': 'true', 'alphaOpen': 'false',
+                                'stored': [alpha_sid]}, out['alphaOnly']
+    assert out['pinnedClosed']['pinned'] is False and out['pinnedClosed']['solo']
+    assert out['pinnedClosed']['open'] == 'false' and out['pinnedClosed']['stored'] == ['pinned']
+    assert out['ungroupedClosed']['loose1'] is False and out['ungroupedClosed']['loose2'] is False
+    assert out['ungroupedClosed']['open'] == 'false'
+    assert out['ungroupedClosed']['stored'] == ['pinned', 'ungrouped']
+    assert out['detailBefore'] and out['detailCollapsed'] and out['detailRestored']
+    assert out['reveal']['pinned'] and out['reveal']['open'] == 'true'
+    assert 'pinned' not in out['reveal']['stored']
+    assert out['revealCollapsed']['pinned'] is False and out['revealCollapsed']['open'] == 'false'
+    assert sorted(out['revealCollapsed']['stored']) == ['pinned', 'ungrouped']
+    assert out['revealCollapsed']['expanded'] == '/tmp/pinned'
+    assert out['revealCollapseSticks']
+    assert out['revealAgain']['pinned'] and out['revealAgain']['open'] == 'true'
+    assert 'pinned' not in out['revealAgain']['stored']
+
+    # Preloaded collapse state survives a cold load; a corrupt store is ignored.
+    cold_body = _parse_heads_js() + r'''
+const g = nodes.grid.innerHTML;
+console.log(JSON.stringify({
+  heads: parseHeads(g).map(h => [h.kind, h.text, h.open]),
+  tiles: ['/tmp/pinned','/tmp/solo','/tmp/root','/tmp/alpha','/tmp/deep','/tmp/beta','/tmp/loose1']
+    .filter(k => g.includes('data-key="' + k + '"')),
+}));
+'''
+
+    def cold(store):
+        return _run_template_node(html, cold_body, data, extra_args=(json.dumps(store),), prefix=prefix)
+
+    o = cold({COLLAPSE_KEY: json.dumps([work_sid])})
+    assert o['heads'] == [['pinned', 'Pinned', 'true'], ['group', 'Solo', 'true'],
+                          ['group', 'Work', 'false'], ['ungrouped', 'Ungrouped', 'true']], o['heads']
+    assert o['tiles'] == ['/tmp/pinned', '/tmp/solo', '/tmp/loose1'], o['tiles']
+    o = cold({COLLAPSE_KEY: json.dumps([alpha_sid])})
+    assert ['group', 'Alpha', 'false'] in o['heads'] and ['group', 'Work', 'true'] in o['heads'], o['heads']
+    assert ['group', 'Beta', 'true'] in o['heads'], o['heads']
+    assert ['group', 'Deep', 'false'] not in o['heads']  # collapsed parent hides child headings
+    assert o['tiles'] == ['/tmp/pinned', '/tmp/solo', '/tmp/root', '/tmp/beta', '/tmp/loose1'], o['tiles']
+    o = cold({COLLAPSE_KEY: json.dumps(['pinned'])})
+    assert o['heads'][0] == ['pinned', 'Pinned', 'false']
+    assert o['tiles'] == ['/tmp/solo', '/tmp/root', '/tmp/alpha', '/tmp/deep', '/tmp/beta', '/tmp/loose1'], o['tiles']
+    o = cold({COLLAPSE_KEY: json.dumps(['ungrouped'])})
+    assert o['heads'][-1] == ['ungrouped', 'Ungrouped', 'false']
+    assert o['tiles'] == ['/tmp/pinned', '/tmp/solo', '/tmp/root', '/tmp/alpha', '/tmp/deep', '/tmp/beta'], o['tiles']
+    o = cold({COLLAPSE_KEY: 'not-json'})
+    assert len(o['heads']) == 7 and all(h[2] == 'true' for h in o['heads'])
+    assert o['tiles'] == ['/tmp/pinned', '/tmp/solo', '/tmp/root', '/tmp/alpha', '/tmp/deep', '/tmp/beta', '/tmp/loose1'], o['tiles']
+    for bad in ('{}', 'null', '{"a":1}', '[1, null, {"x": 2}]'):
+        o = cold({COLLAPSE_KEY: bad})
+        assert len(o['heads']) == 7 and all(h[2] == 'true' for h in o['heads']), (bad, o['heads'])
 
 
 if __name__ == '__main__':

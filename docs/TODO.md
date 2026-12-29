@@ -18,9 +18,9 @@
 - [ ] Pin button directly on each tile/icon (always visible, click pins/unpins without
       expanding; tile stays clickable to expand; no right-click context menu)
 - [ ] Group field: explicit Save button while typing, plus a picker of existing group names
-- [ ] Clear visual separation between grouped sections and ungrouped projects
-- [ ] Make the Pinned section and each group section collapsible (persist open/closed state)
-- [ ] Tighten layout: cut the tile dead space and the large empty margins/space around and
+- [x] Clear visual separation between grouped sections and ungrouped projects
+- [x] Make the Pinned section and each group section collapsible (persist open/closed state)
+- [x] Tighten layout: cut the tile dead space and the large empty margins/space around and
       below the grid so more projects fit on screen
-- [ ] Sub-groups: nested group paths in the group field ("Parent/Child") rendered as nested
+- [x] Sub-groups: nested group paths in the group field ("Parent/Child") rendered as nested
       collapsible sections

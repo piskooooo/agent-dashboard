@@ -15,9 +15,9 @@
   html,body{margin:0;background:var(--bg);color:var(--text)}
   body{font:13.5px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Inter",Segoe UI,sans-serif;
     -webkit-font-smoothing:antialiased}
-  .wrap{max-width:1360px;margin:0 auto;padding:24px 28px 56px}
+  .wrap{max-width:1600px;margin:0 auto;padding:12px 16px 16px}
 
-  header{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex-wrap:wrap;margin-bottom:16px}
+  header{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex-wrap:wrap;margin-bottom:10px}
   h1{font-size:20px;margin:0;font-weight:650;letter-spacing:-.02em}
   .sub{color:var(--faint);font-size:12px;margin-top:3px}
   .chips{display:flex;gap:8px;flex-wrap:wrap}
@@ -27,7 +27,7 @@
   .chip.run b{color:var(--run)}
 
   /* slim running line */
-  .runline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 16px;font-size:12px;color:var(--faint)}
+  .runline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px;font-size:12px;color:var(--faint)}
   .runline .lbl{text-transform:uppercase;letter-spacing:.08em;font-size:10.5px}
   .rchip{display:inline-flex;align-items:center;gap:6px;border:1px solid rgba(74,222,128,.30);
     background:rgba(74,222,128,.06);border-radius:99px;padding:3px 10px;color:var(--text);font-size:12px}
@@ -36,7 +36,7 @@
   @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 
   /* toolbar */
-  .toolbar{display:flex;align-items:center;gap:10px;margin:0 0 12px;flex-wrap:wrap}
+  .toolbar{display:flex;align-items:center;gap:10px;margin:0 0 8px;flex-wrap:wrap}
   .toolbar input[type=search]{background:var(--card);border:1px solid var(--line);border-radius:8px;
     color:var(--text);padding:7px 10px;font:inherit;font-size:12.5px;width:230px;outline:none}
   .toolbar input[type=search]:focus{border-color:#33405a}
@@ -45,10 +45,10 @@
   .count{margin-left:auto;color:var(--faint);font-size:12px}
 
   /* tiles — Homarr style: name top, big centered icon, status dot bottom-right */
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px}
   .tile{position:relative;display:flex;flex-direction:column;align-items:center;
-    aspect-ratio:1/1;background:var(--card);border:1px solid var(--line);border-radius:16px;
-    padding:12px 10px 10px;cursor:pointer;text-align:center;color:inherit;font:inherit;min-width:0;
+    background:var(--card);border:1px solid var(--line);border-radius:13px;
+    padding:9px 8px 8px;cursor:pointer;text-align:center;color:inherit;font:inherit;min-width:0;
     transition:background .12s ease,border-color .12s ease,transform .08s ease}
   .tile:hover{background:var(--card-h);border-color:#2c3648}
   .tile:active{transform:scale(.985)}
@@ -58,9 +58,9 @@
   .tile.has-pin .name{padding:0 14px}
   .tile .name{font-size:14px;font-weight:700;letter-spacing:-.01em;line-height:1.2;max-width:100%;
     overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
-  .tile .tart{flex:1;display:flex;align-items:center;justify-content:center;width:100%;min-height:0}
-  .tile .tart .ico{width:58px;height:58px;border-radius:10px;object-fit:contain;background:transparent;flex:none}
-  .tile .tart .ico.emo{font-size:46px;line-height:1;display:inline-flex;align-items:center;justify-content:center;background:transparent}
+  .tile .tart{flex:1;display:flex;align-items:center;justify-content:center;width:100%;min-height:0;padding:4px 0}
+  .tile .tart .ico{width:46px;height:46px;border-radius:10px;object-fit:contain;background:transparent;flex:none}
+  .tile .tart .ico.emo{font-size:38px;line-height:1;display:inline-flex;align-items:center;justify-content:center;background:transparent}
   .tile .tfoot{display:flex;align-items:center;justify-content:space-between;width:100%;gap:6px;padding:0 2px;min-height:12px}
   .tile .tstat.pct{color:var(--hermes)}
   .tile .pin{position:absolute;top:8px;right:8px;font-size:10px;line-height:1;opacity:.85;pointer-events:none}
@@ -73,8 +73,18 @@
   #flash{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#1b2434;border:1px solid var(--line);
     color:var(--text);font-size:12px;padding:7px 13px;border-radius:9px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:50}
   #flash.show{opacity:1}
-  .ghead{grid-column:1/-1;color:var(--muted);font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;margin-top:8px}
+  .ghead{grid-column:1/-1;display:flex;align-items:center;gap:6px;width:100%;background:none;border:0;
+    padding:2px 0;margin-top:4px;font:inherit;font-size:11.5px;font-weight:600;letter-spacing:.06em;
+    text-transform:uppercase;color:var(--muted);text-align:left;cursor:pointer}
+  .ghead::before{content:'▸';font-size:10px;color:var(--faint);transition:transform .12s ease;flex:none}
+  .ghead[aria-expanded="true"]::before{content:'▾'}
+  .ghead:hover{color:var(--text)}
+  .ghead:focus-visible{outline:2px solid #4c6fa8;outline-offset:2px;border-radius:5px}
+  .ghead[data-depth="1"]{padding-left:14px}
+  .ghead[data-depth="2"]{padding-left:28px}
+  .ghead[data-depth="3"],.ghead[data-depth="4"]{padding-left:42px}
   .ghead.stale{visibility:hidden}
+  .ghead[data-kind="ungrouped"]{margin-top:14px;padding-top:8px;border-top:1px solid var(--line)}
   .spark{display:flex;align-items:flex-end;gap:3px;height:22px;padding:2px 0}
   .sbar{display:block;width:7px;border-radius:2px;background:var(--bar)}
   .tile .tstat{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums;
@@ -167,7 +177,7 @@
   .errors b{color:#ffd9a8}
   .errors ul{margin:6px 0 0 18px;padding:0}
 
-  footer{margin-top:24px;color:var(--faint);font-size:11.5px;display:flex;gap:18px;flex-wrap:wrap}
+  footer{margin-top:12px;color:var(--faint);font-size:11.5px;display:flex;gap:18px;flex-wrap:wrap}
   footer span b{color:var(--muted);font-weight:500}
 </style>
 </head>
@@ -539,9 +549,8 @@ function lockEditorToPublished(){
   const pinnedKeys = new Set(pinned.map(keyOf));
   const heads = grid.querySelectorAll('.ghead');
   if (heads.length && S){
-    const {groupKeys, showPinned} = gridSections(buildProjects(S).projects);
-    const headings = new Set(groupKeys.map(group => sectionId('group', group)));
-    if (showPinned) headings.add(sectionId('pinned'));
+    const {sections} = gridSections(buildProjects(S).projects);
+    const headings = new Set(sections.map(s => s.sid));
     for (const head of heads){
       const {sid, kind, group} = head.dataset;
       if (!headings.has(sid ?? sectionId(kind, group))) head.classList.add('stale');
@@ -863,6 +872,7 @@ let openSid = null;
 // it. The reveal is bound to the moved project and to the search/filter/selection epoch
 // captured when that action was initiated; any explicit view change invalidates it.
 let pinnedRevealKey = null, foldedRevealKey = null, revealEpoch = -1;
+let revealOpenedFor = null;
 let viewEpoch = 0, lastRevealCtx = null;
 function viewChanged(){
   viewEpoch++;
@@ -871,10 +881,46 @@ function viewChanged(){
   revealEpoch = -1;
 }
 
+// Group paths: "Parent/Child" nests. Segments are trimmed; empty segments are dropped.
+function groupSegments(g){
+  return typeof g === 'string' ? g.split('/').map(s => s.trim()).filter(Boolean) : [];
+}
+function groupPath(segs){ return segs.join('/'); }
 function sectionId(kind, group = ''){
   if (kind === 'pinned') return 'pinned';
+  if (kind === 'ungrouped') return 'ungrouped';
   // HTML normalizes line breaks. Encode UTF-16 units, including lone surrogates.
   return 'group:' + group.split('').map(c => c.charCodeAt(0).toString(16)).join('-');
+}
+// Open/closed section state persists per browser in localStorage.
+const COLLAPSE_KEY = 'agent-dashboard.collapsed';
+function collapseStore(){
+  try { return (typeof window !== 'undefined' && window.localStorage) ? window.localStorage : null; }
+  catch (e) { return null; }
+}
+function loadCollapsed(){
+  try {
+    const st = collapseStore();
+    if (!st) return new Set();
+    const arr = JSON.parse(st.getItem(COLLAPSE_KEY) || '[]');
+    return new Set(Array.isArray(arr) ? arr.filter(x => typeof x === 'string') : []);
+  } catch (e) { return new Set(); }
+}
+let collapsedSections = loadCollapsed();
+function saveCollapsed(){
+  try {
+    const st = collapseStore();
+    if (st) st.setItem(COLLAPSE_KEY, JSON.stringify([...collapsedSections]));
+  } catch (e) { /* storage unavailable: state stays session-only */ }
+}
+function toggleCollapsed(sid){
+  if (!sid) return;
+  if (collapsedSections.has(sid)) collapsedSections.delete(sid); else collapsedSections.add(sid);
+  saveCollapsed();
+}
+function sortedGroups(node){
+  return [...node.children.values()].sort((a, b) =>
+    a.name.localeCompare(b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 function gridSections(projects){
   const term = (q.value || '').trim().toLowerCase();
@@ -905,41 +951,93 @@ function gridSections(projects){
     const pb = b.todo && b.todo.pct != null ? b.todo.pct : 101;
     return pa - pb;
   });
-  // Pinned projects first (in the order listed in projects.json); the rest grouped
-  // alphabetically. Section keys are internal so a user group named "Pinned" can't merge.
+  // Pinned projects first (in pin order); the rest in a group tree sorted alphabetically
+  // at each level (a parent's own tiles before its child sections), ungrouped last.
   const pinned = list.filter(p => typeof p.pin === 'number' && p.pin >= 0)
                      .sort((a, b) => a.pin - b.pin);
   const rest = list.filter(p => !(typeof p.pin === 'number' && p.pin >= 0));
-  const anyGroup = list.some(p => p.group);
-  const buckets = new Map();
+  const anyGroup = list.some(p => groupSegments(p.group).length > 0);
+  const root = {name: '', path: '', children: new Map(), tiles: []};
   for (const p of rest){
-    const k = p.group || '';
-    if (!buckets.has(k)) buckets.set(k, []);
-    buckets.get(k).push(p);
+    let node = root;
+    for (const seg of groupSegments(p.group)){
+      let child = node.children.get(seg);
+      if (!child){
+        const base = node.path ? node.path.split('/') : [];
+        child = {name: seg, path: groupPath([...base, seg]), children: new Map(), tiles: []};
+        node.children.set(seg, child);
+      }
+      node = child;
+    }
+    node.tiles.push(p);
   }
-  const groupKeys = [...buckets.keys()].filter(k => k)
-    .sort((a, b) => a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0));
-  list = pinned.concat(...groupKeys.map(k => buckets.get(k)), buckets.get('') || []);
-  return {list, groupKeys, showPinned: pinned.length > 0 && anyGroup, revealed, term, passList};
+  const showPinned = pinned.length > 0 && anyGroup;
+  const sections = [];
+  const ordered = [...pinned];
+  if (showPinned) sections.push({kind: 'pinned', group: 'Pinned', label: 'Pinned', sid: 'pinned', depth: 0});
+  const walk = (node, depth) => {
+    for (const c of sortedGroups(node)){
+      sections.push({kind: 'group', group: c.path, label: c.name, sid: sectionId('group', c.path), depth});
+      ordered.push(...c.tiles);
+      walk(c, depth + 1);
+    }
+  };
+  walk(root, 0);
+  if (anyGroup && root.tiles.length)
+    sections.push({kind: 'ungrouped', group: 'Ungrouped', label: 'Ungrouped', sid: 'ungrouped', depth: 0});
+  ordered.push(...root.tiles);
+  return {list: ordered, root, pinned, rest, anyGroup, showPinned, sections, revealed, term, passList};
 }
 function buildGrid({projects, scratchProjects: allScratch}){
-  const {list, showPinned, revealed, term, passList} = gridSections(projects);
+  const {list, root, pinned, anyGroup, showPinned, revealed, term, passList} = gridSections(projects);
   if (!revealed) pinnedRevealKey = null;
-  const PIN_KEY = Symbol('pinned');   // cannot collide with any user group string
-  let html = '';
-  let lastGroup = null;
-  for (const p of list){
-    const isPin = typeof p.pin === 'number' && p.pin >= 0;
-    const key = isPin ? PIN_KEY : (p.group || '');
-    const grp = isPin ? (showPinned ? 'Pinned' : '') : (p.group || '');
-    if (key !== lastGroup){
-      const kind = isPin ? 'pinned' : 'group';
-      if (grp) html += `<div class="ghead" data-kind="${kind}" data-group="${esc(grp)}" data-sid="${sectionId(kind, grp)}">${esc(grp)}</div>`;
-      lastGroup = key;
+  // A handoff reveal mounts its destination once, opening collapsed sections on the way;
+  // an explicit collapse afterwards must stick (one-shot per reveal instance).
+  if (!revealed){
+    revealOpenedFor = null;
+  } else {
+    const rid = revealEpoch + '|' + pinnedRevealKey;
+    if (revealOpenedFor !== rid){
+      revealOpenedFor = rid;
+      const isPin = typeof revealed.pin === 'number' && revealed.pin >= 0;
+      const segs = groupSegments(revealed.group);
+      const sids = isPin ? (anyGroup ? ['pinned'] : [])
+        : segs.map((_, i) => sectionId('group', groupPath(segs.slice(0, i + 1))));
+      let opened = false;
+      for (const sid of sids) if (collapsedSections.delete(sid)) opened = true;
+      if (opened) saveCollapsed();
     }
-    html += tileHtml(p);
-    if (expanded === keyOf(p)) html += `<div class="detail ${p.running ? 'run' : ''}" role="region" aria-label="${esc(displayName(p))} details">${detailHtml(p)}</div>`;
   }
+  let html = '';
+  const tileBlock = p => {
+    let out = tileHtml(p);
+    if (expanded === keyOf(p)) out += `<div class="detail ${p.running ? 'run' : ''}" role="region" aria-label="${esc(displayName(p))} details">${detailHtml(p)}</div>`;
+    return out;
+  };
+  const heading = s => {
+    const open = !collapsedSections.has(s.sid);
+    return `<button class="ghead" type="button" data-kind="${s.kind}" data-group="${esc(s.group)}" data-sid="${esc(s.sid)}" data-depth="${s.depth}" aria-expanded="${open}">${esc(s.label)}</button>`;
+  };
+  if (pinned.length){
+    if (showPinned){
+      html += heading({kind: 'pinned', group: 'Pinned', label: 'Pinned', sid: 'pinned', depth: 0});
+      if (!collapsedSections.has('pinned')) html += pinned.map(tileBlock).join('');
+    } else html += pinned.map(tileBlock).join('');
+  }
+  const renderTree = (node, depth) => {
+    for (const c of sortedGroups(node)){
+      const sid = sectionId('group', c.path);
+      html += heading({kind: 'group', group: c.path, label: c.name, sid, depth});
+      if (collapsedSections.has(sid)) continue;
+      html += c.tiles.map(tileBlock).join('');
+      renderTree(c, depth + 1);
+    }
+  };
+  renderTree(root, 0);
+  if (anyGroup && root.tiles.length){
+    html += heading({kind: 'ungrouped', group: 'Ungrouped', label: 'Ungrouped', sid: 'ungrouped', depth: 0});
+    if (!collapsedSections.has('ungrouped')) html += root.tiles.map(tileBlock).join('');
+  } else if (!anyGroup) html += root.tiles.map(tileBlock).join('');
   const scratchProjects = allScratch.filter(passList);
   const scratchSearchHit = !term || 'scratch'.includes(term) ||
     scratchProjects.some(p => (p.name || '').toLowerCase().includes(term) || (p.path || '').toLowerCase().includes(term));
@@ -1083,6 +1181,15 @@ grid.addEventListener('change', ev => {
 });
 
 grid.addEventListener('click', ev => {
+  const gh = ev.target.closest && ev.target.closest('.ghead');
+  if (gh){
+    ev.preventDefault();
+    const y = window.scrollY;
+    toggleCollapsed(gh.dataset.sid);
+    render();
+    if (window.scrollY !== y) window.scrollTo(0, y);
+    return;
+  }
   const tile = ev.target.closest('.tile');
   if (!tile) return;
   const key = tile.dataset.key;
@@ -1146,6 +1253,7 @@ function focusKey(el){
   if (el.classList.contains('ebtn'))
     return {cls: 'ebtn', name: el.dataset.name || '', key: el.dataset.key || ''};
   if (el.classList.contains('einput')) return {cls: 'einput', name: el.dataset.name || ''};
+  if (el.classList.contains('ghead')) return {cls: 'ghead', sid: el.dataset.sid || ''};
   if (el.classList.contains('srow')) return {cls: 'srow', sid: el.dataset.sid || ''};
   if (el.classList.contains('tile')) return {cls: 'tile', key: el.dataset.key || ''};
   if (el.tagName === 'SUMMARY' && el.parentElement && el.parentElement.dataset)
@@ -1171,6 +1279,7 @@ function restoreFocus(key){
     if (key.cls === 'ebtn' && (key.key ? ((el.dataset.key || '') !== key.key)
                                         : ((el.dataset.name || '') !== key.name))) continue;
     if (key.cls === 'einput' && (el.dataset.name || '') !== key.name) continue;
+    if (key.cls === 'ghead' && (el.dataset.sid || '') !== key.sid) continue;
     if (key.cls === 'srow' && (el.dataset.sid || '') !== key.sid) continue;
     if (key.cls === 'tile' && (el.dataset.key || '') !== key.key) continue;
     if ((key.cls === 'crepo' || key.cls === 'csite')
