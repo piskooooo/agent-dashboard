@@ -1000,7 +1000,9 @@ function gridSections(projects){
   const pinned = list.filter(p => typeof p.pin === 'number' && p.pin >= 0)
                      .sort((a, b) => a.pin - b.pin);
   const rest = list.filter(p => !(typeof p.pin === 'number' && p.pin >= 0));
-  const anyGroup = list.some(p => groupSegments(p.group).length > 0);
+  // Sections (including the Pinned/Ungrouped headings) are built from `rest` only:
+  // a group on a pinned-only project must not turn on grouping for the whole grid.
+  const anyGroup = rest.some(p => groupSegments(p.group).length > 0);
   const root = {name: '', path: '', children: new Map(), tiles: []};
   for (const p of rest){
     let node = root;
@@ -1061,7 +1063,11 @@ function buildGrid({projects, scratchProjects: allScratch}){
   };
   const heading = s => {
     const open = !collapsedSections.has(s.sid);
-    return `<button class="ghead" type="button" data-kind="${s.kind}" data-group="${esc(s.group)}" data-sid="${esc(s.sid)}" data-depth="${s.depth}" aria-expanded="${open}">${esc(s.label)}</button>`;
+    // The CSS table stops at depth 4; continue the 14px step inline past it so a
+    // 5th+ nested group heading is not rendered flush-left.
+    const pad = s.depth > 4 ? 42 + 14 * (s.depth - 4) : 0;
+    const padStyle = pad ? ` style="padding-left:${pad}px"` : '';
+    return `<button class="ghead" type="button" data-kind="${s.kind}" data-group="${esc(s.group)}" data-sid="${esc(s.sid)}" data-depth="${s.depth}" aria-expanded="${open}"${padStyle}>${esc(s.label)}</button>`;
   };
   if (pinned.length){
     if (showPinned){

@@ -17,6 +17,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import collect  # noqa: E402
 
 
+def _require_chrome_node():
+    """Chrome/Node for the CDP tests; fail loudly instead of silently skipping."""
+    chrome = (shutil.which('google-chrome') or shutil.which('chromium') or
+              '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+    missing = []
+    if not Path(chrome).is_file():
+        missing.append('Chrome')
+    if shutil.which('node') is None:
+        missing.append('Node.js')
+    if missing:
+        if os.environ.get('AD_REQUIRE_BROWSER_TESTS') == '1':
+            raise AssertionError(
+                'browser tests required (AD_REQUIRE_BROWSER_TESTS=1) but missing: '
+                + ', '.join(missing))
+        print('WARNING: skipping browser-level test - missing ' + ', '.join(missing)
+              + '; set AD_REQUIRE_BROWSER_TESTS=1 to fail instead', file=sys.stderr)
+        raise unittest.SkipTest('Chrome and Node required')
+    return chrome
+
+
 def test_count_checkboxes_counts_open_done_and_nested():
     text = """
 # TODO
@@ -1455,10 +1475,7 @@ def test_template_pin_hit_testing():
 
 
 def test_template_native_hold_during_refusal():
-    chrome = (shutil.which('google-chrome') or shutil.which('chromium') or
-              '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
-    if not Path(chrome).is_file() or not shutil.which('node'):
-        raise unittest.SkipTest('Chrome and Node required')
+    chrome = _require_chrome_node()
     groups = {'alpha': 'Work', 'literal': 'Pinned', 'control': 'Work\rTeam'}
     projects = [dict(name=name, path='/projects/' + name, running=int(name in groups),
                      pin=None if name in groups else 0, group=groups.get(name, ''),
@@ -1721,7 +1738,9 @@ def test_template_editor_projection_deferral_and_seq():
       winL.pointerup[0]();
       await tick();
       const after = nodes.grid.innerHTML;
-      out.flushed = after !== before && after.includes('data-key=\\\"/tmp/beta\\\"') && after.includes('>Pinned<');
+      // alpha is the only grouped project and it is pinned; a pinned-only grouped
+      // project must not synthesize a Pinned section (see the dedicated test).
+      out.flushed = after !== before && after.includes('data-key="/tmp/beta"');
       // a POST that lost its response is reconciled from an authoritative GET
       const rec = [];
       fetchImpl = (url, opts) => new Promise((res, rej) => rec.push({opts, res, rej}));
@@ -1873,7 +1892,7 @@ def test_template_editor_projection_deferral_and_seq():
           heads.length = 0;
           // HTML input preprocessing happens before attributes are tokenized.
           html = html.replace(/\\r\\n?/g, '\\n');
-          for (const [, kind, group, sid, textContent] of html.matchAll(/data-kind="([^"]+)" data-group="([^"]+)" data-sid="([^"]+)" data-depth="\\d+" aria-expanded="(?:true|false)">([^<]+)</g))
+          for (const [, kind, group, sid, textContent] of html.matchAll(/data-kind="([^"]+)" data-group="([^"]+)" data-sid="([^"]+)" data-depth="\\d+" aria-expanded="(?:true|false)"[^>]*>([^<]+)</g))
             heads.push({dataset: {kind, group, sid}, textContent, classList: new Set()});
         }
         mountHeads(beforePress);
@@ -1886,7 +1905,11 @@ def test_template_editor_projection_deferral_and_seq():
         out.pressLost = grid.innerHTML === beforePress && !tile.pinned
           && button.disabled && button.textContent === 'Pin' && button.dataset.action === 'pin'
           && input.disabled && input.value === '' && !canEdit();
-        out.pressHeads = heads.some(h => h.textContent === 'Pinned') && heads.every(h => h.classList.has('stale'));
+        // alpha is the only grouped project and it is pinned, so a pinned-only grouped
+        // grid must not synthesize a Pinned (or Ungrouped) heading; stale-heading
+        // coverage for a real Pinned section lives in pressSections below.
+        out.pressHeads = !heads.some(h => h.textContent === 'Pinned')
+          && !heads.some(h => h.textContent === 'Ungrouped');
         winL.pointerup[0]();
         await tick();
         out.pressFlush = grid.innerHTML !== beforePress && !grid.innerHTML.includes('class="ghead"')
@@ -1920,10 +1943,14 @@ def test_template_editor_projection_deferral_and_seq():
           winL.pointerdown[0]();
           deliver(refused);
           await read;
-          const hidden = grid.innerHTML === heldHtml && heads.length === (filtered ? 1 : 2)
-            && heads[0].dataset.kind === 'pinned' && heads[0].classList.has('stale')
-            && heads.every(h => h.textContent === 'Pinned' && h.dataset.group === 'Pinned')
-            && (filtered || (heads[1].dataset.kind === 'group' && !heads[1].classList.has('stale')));
+          const hidden = grid.innerHTML === heldHtml
+            && (filtered
+              // all grouped projects are pinned and the rest is ungrouped: no Pinned section
+              ? heads.length === 0
+              : heads.length === 2 && heads[0].dataset.kind === 'pinned'
+                && heads[0].classList.has('stale')
+                && heads.every(h => h.textContent === 'Pinned' && h.dataset.group === 'Pinned')
+                && heads[1].dataset.kind === 'group' && !heads[1].classList.has('stale'));
           winL.pointerup[0]();
           await tick();
           mountHeads(grid.innerHTML);
@@ -3472,6 +3499,102 @@ console.log(JSON.stringify(out));
     assert out['stale'] == [False, False, True, False, False], out['stale']
 
 
+def test_template_group_heading_indent_depth_five():
+    data = _section_snapshot()
+    data['projects'].append({
+        'name': 'deep5', 'path': '/tmp/deep5', 'running': 0, 'last_at': None,
+        'hermes_total': 0, 'codex_total': 0,
+        'todo': {'file': None, 'done': 0, 'open': 0, 'total': 0, 'pct': None,
+                 'first_open': None, 'items_truncated': False, 'items': []},
+        'hermes': [], 'codex': [], 'group': 'Work/A/B/C/D/E',
+    })
+    html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
+    body = _parse_heads_js() + r'''
+const out = {};
+const heads = parseHeads(nodes.grid.innerHTML);
+const byGroup = {};
+for (const h of heads) byGroup[h.group] = h;
+const styleOf = group => {
+  const h = byGroup[group];
+  if (!h) return null;
+  const m = nodes.grid.innerHTML.match(
+    new RegExp('data-group="' + group + '"[^>]*style="([^"]*)"'));
+  return m ? m[1] : null;
+};
+out.depths = {
+  Work: byGroup.Work.depth, 'Work/A': byGroup['Work/A'].depth,
+  'Work/A/B': byGroup['Work/A/B'].depth, 'Work/A/B/C': byGroup['Work/A/B/C'].depth,
+  'Work/A/B/C/D': byGroup['Work/A/B/C/D'].depth,
+  'Work/A/B/C/D/E': byGroup['Work/A/B/C/D/E'].depth,
+};
+out.inlinePad = {
+  Work: styleOf('Work'), 'Work/A': styleOf('Work/A'),
+  'Work/A/B': styleOf('Work/A/B'), 'Work/A/B/C': styleOf('Work/A/B/C'),
+  'Work/A/B/C/D': styleOf('Work/A/B/C/D'),
+  'Work/A/B/C/D/E': styleOf('Work/A/B/C/D/E'),
+};
+console.log(JSON.stringify(out));
+'''
+    out = _run_template_node(html, body, data)
+    assert out['depths'] == {
+        'Work': 0, 'Work/A': 1, 'Work/A/B': 2, 'Work/A/B/C': 3,
+        'Work/A/B/C/D': 4, 'Work/A/B/C/D/E': 5,
+    }, out
+    # depth 5 continues the 14px step instead of dropping to flush-left
+    assert out['inlinePad']['Work/A/B/C/D/E'] == 'padding-left:56px', out
+    # depths 1-4 keep their exact CSS values and no inline override
+    for g in ('Work', 'Work/A', 'Work/A/B', 'Work/A/B/C', 'Work/A/B/C/D'):
+        assert out['inlinePad'][g] is None, (g, out['inlinePad'][g])
+    css = TEMPLATE.read_text(encoding='utf-8')
+    assert '.ghead[data-depth="1"]{padding-left:14px}' in css
+    assert '.ghead[data-depth="2"]{padding-left:28px}' in css
+    assert '.ghead[data-depth="3"],.ghead[data-depth="4"]{padding-left:42px}' in css
+
+
+def test_template_pinned_group_without_other_groups_has_no_sections():
+    def proj(name, group='', pin=None):
+        p = {'name': name, 'path': '/tmp/' + name, 'running': 0, 'last_at': None,
+             'hermes_total': 0, 'codex_total': 0,
+             'todo': {'file': None, 'done': 0, 'open': 0, 'total': 0, 'pct': None,
+                      'first_open': None, 'items_truncated': False, 'items': []},
+             'hermes': [], 'codex': []}
+        if group:
+            p['group'] = group
+        if pin is not None:
+            p['pin'] = pin
+        return p
+
+    def run(projects):
+        data = _section_snapshot()
+        data['projects'] = projects
+        html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
+        body = _parse_heads_js() + r'''
+const out = {};
+const g = nodes.grid.innerHTML;
+out.heads = parseHeads(g).map(h => [h.kind, h.text, h.depth]);
+out.pinnedTile = g.includes('data-key="/tmp/pinned"');
+out.looseTiles = ['/tmp/loose1', '/tmp/loose2']
+  .every(k => g.includes('data-key="' + k + '"'));
+out.pinnedHeading = g.includes('>Pinned<');
+out.ungroupedHeading = g.includes('>Ungrouped<');
+console.log(JSON.stringify(out));
+'''
+        return _run_template_node(html, body, data)
+
+    # (a) the only grouped project is pinned and nothing else is grouped:
+    # no Pinned section and no Ungrouped heading; tiles render flat.
+    a = run([proj('pinned', 'Work/Alpha', pin=0), proj('loose1'), proj('loose2')])
+    assert a['heads'] == [], a
+    assert a['pinnedTile'] and a['looseTiles'], a
+    assert not a['pinnedHeading'] and not a['ungroupedHeading'], a
+
+    # (b) an unpinned grouped project alongside the pinned one restores both sections
+    b = run([proj('pinned', 'Work/Alpha', pin=0), proj('loose1'), proj('loose2'),
+             proj('alpha', 'Work/Alpha')])
+    assert ['pinned', 'Pinned', 0] in b['heads'], b
+    assert ['ungrouped', 'Ungrouped', 0] in b['heads'], b
+
+
 def test_template_sections_collapse_and_persist():
     data = _section_snapshot()
     html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
@@ -3803,10 +3926,7 @@ console.log(JSON.stringify(out));
 
 
 def test_template_native_poll_preserves_view():
-    chrome = (shutil.which('google-chrome') or shutil.which('chromium') or
-              '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
-    if not Path(chrome).is_file() or not shutil.which('node'):
-        raise unittest.SkipTest('Chrome and Node required')
+    chrome = _require_chrome_node()
     items = [{'done': False, 'text': f'open todo {i}'} for i in range(16)]
     sessions = [{'id': f'h{i}', 'harness': 'hermes', 'profile': 'default', 'source': 'chat',
                  'title': f'titled session {i}', 'path': '/tmp/alpha',
@@ -3879,6 +3999,15 @@ def test_template_native_poll_preserves_view():
         for (const type of ['mousePressed', 'mouseReleased'])
           await call('Input.dispatchMouseEvent', {type, x:p.x, y:p.y, button:'left', clickCount:1});
       }
+      async function waitFor(cond, what, timeout = 5000, interval = 25){
+        const t0 = Date.now();
+        for (;;){
+          if (await evaluate(cond)) return true;
+          if (Date.now() - t0 >= timeout)
+            throw new Error('timed out after ' + timeout + 'ms waiting for ' + what);
+          await new Promise(r => setTimeout(r, interval));
+        }
+      }
       try {
         const pages = (await call('Target.getTargets')).targetInfos.filter(t => t.type === 'page');
         sessionId = (await call('Target.attachToTarget', {targetId: pages[0].targetId, flatten:true})).sessionId;
@@ -3886,17 +4015,23 @@ def test_template_native_poll_preserves_view():
         await call('Page.navigate', {url: 'http://127.0.0.1:' + server.address().port + '/'});
         while (!await evaluate('typeof apiReady !== "undefined" && apiReady && !resyncBusy && !!S && canEdit()'))
           await new Promise(r => setTimeout(r, 25));
-        await clickExpr('document.querySelector(".ghead[data-kind=\\"group\\"][data-group=\\"Solo\\"]")');
-        await new Promise(r => setTimeout(r, 100));
-        await clickExpr('document.querySelector(".tw .tile[data-key=\\"/tmp/alpha\\"]")');
-        await new Promise(r => setTimeout(r, 150));
+        await clickExpr(`document.querySelector('.ghead[data-kind="group"][data-group="Solo"]')`);
+        await waitFor(`document.querySelector('.ghead[data-kind="group"][data-group="Solo"]')?.getAttribute('aria-expanded') === 'false'`,
+          'Solo section to collapse');
+        await clickExpr(`document.querySelector('.tw .tile[data-key="/tmp/alpha"]')`);
+        await waitFor(`expanded === '/tmp/alpha' && !!document.querySelector('.detail[role="region"] .todo-list')`,
+          'alpha detail and its todo list to render');
         await clickExpr('document.querySelector(".detail details[data-fold] summary")');
-        await new Promise(r => setTimeout(r, 100));
+        await waitFor(`document.querySelector('.detail details[data-fold]')?.open === true`,
+          'session fold to open');
         await clickExpr('document.getElementById("q")');
         await call('Input.insertText', {text: 'al'});
-        await new Promise(r => setTimeout(r, 150));
+        await waitFor(`document.getElementById('q').value === 'al' && document.getElementById('count').textContent === '1 of 3 projects'`,
+          'search "al" to filter the grid to alpha');
+        await evaluate('(() => { window.__todoMarker = document.querySelector(".detail .todo-list"); return 1; })()');
         await evaluate('(() => { const sel = document.getElementById("listFilter"); sel.value = "open"; sel.dispatchEvent(new Event("change")); return 1; })()');
-        await new Promise(r => setTimeout(r, 150));
+        await waitFor('!window.__todoMarker.isConnected',
+          'list-filter change to re-render the grid');
         const before = await evaluate(`(() => {
           const tl = document.querySelector('.detail .todo-list');
           tl.scrollTop = 60;
@@ -3917,7 +4052,10 @@ def test_template_native_poll_preserves_view():
           'Solo section collapse should be persisted: ' + JSON.stringify(before.collapsed));
         assert.equal(before.count, '1 of 3 projects', before.count);
         await evaluate('(() => { window.__to = []; const origTo = window.scrollTo;'
-          + ' window.scrollTo = function(...a){ window.__to.push(a); return origTo.apply(window, a); }; return 1; })()');
+          + ' const origScroll = window.scroll;'
+          + ' window.scrollTo = function(...a){ window.__to.push(a); return origTo.apply(window, a); };'
+          + ' window.scroll = function(...a){ window.__to.push(a); return origScroll.apply(window, a); };'
+          + ' return 1; })()');
         await evaluate('fetch("/flip").then(r => r.status)');
         await evaluate('poll()');
         const after = await evaluate(`(() => {
@@ -3939,8 +4077,17 @@ def test_template_native_poll_preserves_view():
         assert.equal(after.fold, true, 'open <details> fold must survive the poll repaint');
         assert.equal(after.todoTop, before.todoTop, 'todo-list scrollTop must survive');
         assert.equal(after.y, before.y, 'window scroll must survive');
-        assert.ok(after.to.some(a => a[0] === 0 && a[1] === before.y),
-          'applyStatus must restore window scroll via scrollTo(0, y): ' + JSON.stringify(after.to));
+        const restoreY = a => {
+          let v = a;
+          if (Array.isArray(v) && v.length === 1) v = v[0];
+          if (Array.isArray(v)) return (v[0] === 0 || v[0] === null || v[0] === undefined) ? v[1] : v[0];
+          if (v && typeof v === 'object') return v.top != null ? v.top : (v.y != null ? v.y : null);
+          return typeof v === 'number' ? v : null;
+        };
+        assert.deepEqual([[0, 140], [140], [{top: 140, left: 0}], [{y: 140}], [null, 140]].map(restoreY),
+          [140, 140, 140, 140, 140], 'restoreY accepts positional, single-arg and options-object scroll calls');
+        assert.ok(after.to.some(a => restoreY(a) === before.y),
+          'applyStatus must restore window scroll to y=' + before.y + ': ' + JSON.stringify(after.to));
         assert.equal(after.q, 'al');
         assert.equal(after.lf, 'open');
         assert.equal(after.count, '1 of 4 projects', after.count);
