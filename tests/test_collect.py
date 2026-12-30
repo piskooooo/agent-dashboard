@@ -3505,7 +3505,7 @@ console.log(JSON.stringify(out));
     assert out['stale'] == [False, False, True, False, False], out['stale']
 
 
-def test_template_group_heading_indent_depth_five():
+def test_template_subgroups_indent_by_grid_column():
     data = _section_snapshot()
     data['projects'].append({
         'name': 'deep5', 'path': '/tmp/deep5', 'running': 0, 'last_at': None,
@@ -3517,28 +3517,48 @@ def test_template_group_heading_indent_depth_five():
     html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
     body = _parse_heads_js() + r'''
 const out = {};
-const heads = parseHeads(nodes.grid.innerHTML);
+const g = nodes.grid.innerHTML;
+const heads = parseHeads(g);
 const byGroup = {};
 for (const h of heads) byGroup[h.group] = h;
-const styleOf = group => {
-  const h = byGroup[group];
-  if (!h) return null;
-  const m = nodes.grid.innerHTML.match(
-    new RegExp('data-group="' + group + '"[^>]*style="([^"]*)"'));
-  return m ? m[1] : null;
-};
 out.depths = {
   Work: byGroup.Work.depth, 'Work/A': byGroup['Work/A'].depth,
   'Work/A/B': byGroup['Work/A/B'].depth, 'Work/A/B/C': byGroup['Work/A/B/C'].depth,
   'Work/A/B/C/D': byGroup['Work/A/B/C/D'].depth,
   'Work/A/B/C/D/E': byGroup['Work/A/B/C/D/E'].depth,
 };
-out.inlinePad = {
-  Work: styleOf('Work'), 'Work/A': styleOf('Work/A'),
-  'Work/A/B': styleOf('Work/A/B'), 'Work/A/B/C': styleOf('Work/A/B/C'),
-  'Work/A/B/C/D': styleOf('Work/A/B/C/D'),
-  'Work/A/B/C/D/E': styleOf('Work/A/B/C/D/E'),
+// Every grid item of a group section sits inside nested <div class="grp" data-depth=N>
+// wrappers; walk the div tokens to report the wrapper depths around each heading/tile.
+const events = [];
+const tok = /<div\b[^>]*>|<\/div>/g;
+let m;
+while ((m = tok.exec(g))){
+  if (m[0] === '</div>') events.push({i: m.index, close: true});
+  else {
+    const dm = m[0].match(/class="grp"[^>]*data-depth="(\d+)"/);
+    events.push({i: m.index, depth: dm ? dm[1] : null});
+  }
+}
+const stackAt = idx => {
+  const st = [];
+  for (const e of events){
+    if (e.i > idx) break;
+    if (e.close) st.pop(); else st.push(e.depth);
+  }
+  return st.filter(x => x !== null);
 };
+const posOfHead = group => g.search(new RegExp('data-group="' + group + '"'));
+out.headStack = {};
+for (const grp of ['Work','Work/A','Work/A/B','Work/A/B/C','Work/A/B/C/D','Work/A/B/C/D/E'])
+  out.headStack[grp] = stackAt(posOfHead(grp));
+const posOfKey = k => g.indexOf('data-key="' + k + '"');
+out.tileStack = {
+  work: stackAt(posOfKey('/tmp/root')),
+  alpha: stackAt(posOfKey('/tmp/alpha')),
+  deep: stackAt(posOfKey('/tmp/deep')),
+  loose: stackAt(posOfKey('/tmp/loose1')),
+};
+out.inlineStyle = (g.match(/<button class="ghead"[^>]*style="[^"]*"/g) || []);
 console.log(JSON.stringify(out));
 '''
     out = _run_template_node(html, body, data)
@@ -3546,15 +3566,19 @@ console.log(JSON.stringify(out));
         'Work': 0, 'Work/A': 1, 'Work/A/B': 2, 'Work/A/B/C': 3,
         'Work/A/B/C/D': 4, 'Work/A/B/C/D/E': 5,
     }, out
-    # depth 5 continues the 14px step instead of dropping to flush-left
-    assert out['inlinePad']['Work/A/B/C/D/E'] == 'padding-left:56px', out
-    # depths 1-4 keep their exact CSS values and no inline override
-    for g in ('Work', 'Work/A', 'Work/A/B', 'Work/A/B/C', 'Work/A/B/C/D'):
-        assert out['inlinePad'][g] is None, (g, out['inlinePad'][g])
+    assert out['headStack'] == {
+        'Work': ['0'], 'Work/A': ['0', '1'], 'Work/A/B': ['0', '1', '2'],
+        'Work/A/B/C': ['0', '1', '2', '3'], 'Work/A/B/C/D': ['0', '1', '2', '3', '4'],
+        'Work/A/B/C/D/E': ['0', '1', '2', '3', '4', '5'],
+    }, out['headStack']
+    assert out['tileStack'] == {
+        'work': ['0'], 'alpha': ['0', '1'], 'deep': ['0', '1', '2'], 'loose': ['0'],
+    }, out['tileStack']
+    assert out['inlineStyle'] == [], out['inlineStyle']
     css = TEMPLATE.read_text(encoding='utf-8')
-    assert '.ghead[data-depth="1"]{padding-left:14px}' in css
-    assert '.ghead[data-depth="2"]{padding-left:28px}' in css
-    assert '.ghead[data-depth="3"],.ghead[data-depth="4"]{padding-left:42px}' in css
+    assert '.ghead[data-depth=' not in css
+    assert '.grp{grid-column:1/-1;display:grid;grid-template-columns:subgrid;gap:10px}' in css
+    assert '.grp .grp{grid-column:2/-1}' in css
 
 
 def test_template_pinned_group_without_other_groups_has_no_sections():
@@ -4127,6 +4151,205 @@ def test_template_native_poll_preserves_view():
     with tempfile.TemporaryDirectory(prefix='dashboard-poll-') as profile:
         subprocess.run(['node', '-e', js, chrome, profile, json.dumps(v1), json.dumps(v2)],
                        input=html, text=True, check=True, timeout=25)
+
+
+def test_template_section_heading_fill_style():
+    css = TEMPLATE.read_text(encoding='utf-8')
+    ghead = css.split('.ghead{', 1)[1].split('}', 1)[0]
+    # section headings are filled bars, not bare text
+    assert 'background:var(--card)' in ghead, ghead
+    assert 'border:1px solid var(--line)' in ghead, ghead
+    assert 'border-radius:9px' in ghead, ghead
+    assert '.ghead:hover{' in css
+    hover = css.split('.ghead:hover{', 1)[1].split('}', 1)[0]
+    assert 'background:var(--card-h)' in hover, hover
+    ungrouped = css.split('.ghead[data-kind="ungrouped"]{', 1)[1].split('}', 1)[0]
+    assert 'border-top' not in ungrouped, ungrouped
+
+
+def test_template_native_subgroup_indent_layout():
+    chrome = _require_chrome_node()
+    todo = {'file': None, 'done': 0, 'open': 0, 'total': 0, 'pct': None,
+            'first_open': None, 'items_truncated': False, 'items': []}
+
+    def proj(name, group, **extra):
+        p = {'name': name, 'path': '/tmp/' + name, 'running': 0, 'last_at': None,
+             'hermes_total': 0, 'codex_total': 0, 'todo': dict(todo),
+             'hermes': [], 'codex': [], 'group': group}
+        p.update(extra)
+        return p
+
+    list_todo = {'file': '/tmp/southjerseyreal.estate/docs/TODO.md', 'done': 3, 'open': 5,
+                 'total': 8, 'pct': 38, 'first_open': 'open item', 'items_truncated': False,
+                 'items': [{'done': False, 'text': 'open item'}]}
+    projects = ([proj('pe1', 'Real Estate'), proj('pe2', 'Real Estate'),
+                 proj('pe3', 'Real Estate'), proj('pre', 'Real Estate/PreconstructionPlanning')]
+                + [proj('sj1', 'Real Estate/SJRE'), proj('sj2', 'Real Estate/SJRE'),
+                   proj('sj3', 'Real Estate/SJRE'),
+                   proj('southjerseyreal.estate', 'Real Estate/SJRE',
+                        last_at='2026-01-01T00:00:00Z', todo=dict(list_todo))])
+    data = {'generated_at': '2026-01-02T03:04:05+00:00', 'window_days': 7, 'errors': [],
+            'totals': {'projects': 8, 'hermes_sessions': 0, 'codex_sessions': 0,
+                       'running': 0, 'todo_done': 0, 'todo_total': 0},
+            'projects': projects}
+    html = collect.render_html(data, TEMPLATE.read_text(encoding='utf-8'))
+    js = r'''
+    const assert = require('node:assert/strict'), html = require('node:fs').readFileSync(0);
+    const server = require('node:http').createServer((req, res) => {
+      res.setHeader('Connection', 'close');
+      if (req.url === '/') return res.writeHead(200, {'Content-Type':'text/html; charset=utf-8'}).end(html);
+      res.writeHead(404).end();
+    });
+    server.listen(0, '127.0.0.1', async () => {
+      const chrome = require('node:child_process').spawn(process.argv[1], [
+        '--headless', '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
+        '--user-data-dir=' + process.argv[2], '--remote-debugging-pipe', '--window-size=1200,900',
+        'about:blank'], {stdio:['ignore','ignore','ignore','pipe','pipe']});
+      const timer = setTimeout(() => {
+        console.error('CDP timeout');
+        process.exitCode = 1;
+        chrome.kill();
+        server.close();
+      }, 10000);
+      let id = 0, buffer = '', sessionId;
+      const pending = new Map();
+      chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
+        const messages = (buffer + chunk).split('\0');
+        buffer = messages.pop();
+        for (const msg of messages){
+          const m = JSON.parse(msg);
+          if (m.id) { pending.get(m.id)(m); pending.delete(m.id); }
+        }
+      });
+      async function call(method, params = {}){
+        const reply = new Promise(resolve => pending.set(++id, resolve));
+        chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + '\0');
+        const m = await reply;
+        assert.ifError(m.error);
+        return m.result;
+      }
+      async function evaluate(expression){
+        const r = await call('Runtime.evaluate', {expression, awaitPromise:true, returnByValue:true});
+        assert.ifError(r.exceptionDetails);
+        return r.result.value;
+      }
+      try {
+        const tabs = async () => (await call('Target.getTargets')).targetInfos.filter(t => t.type === 'page');
+        const pages = await tabs();
+        assert.equal(pages.length, 1);
+        sessionId = (await call('Target.attachToTarget', {targetId:pages[0].targetId, flatten:true})).sessionId;
+        await call('Runtime.enable');
+        await call('Page.navigate', {url:'http://127.0.0.1:' + server.address().port + '/'});
+        const ready = `document.querySelectorAll('.ghead').length >= 2`;
+        for (let i = 0; i < 200 && !await evaluate(ready); i++)
+          await new Promise(resolve => setTimeout(resolve, 25));
+        assert.equal(await evaluate(ready), true);
+        const geo = await evaluate(`(() => {
+          const grid = document.getElementById('grid');
+          const gs = getComputedStyle(grid);
+          const cols = gs.gridTemplateColumns.split(' ').map(parseFloat);
+          const gr = grid.getBoundingClientRect();
+          const rect = e => { const r = e.getBoundingClientRect(); return {x:r.x, w:r.width}; };
+          const head = g => rect(document.querySelector('.ghead[data-group="' + g + '"]'));
+          const tile = k => rect(document.querySelector('.tile[data-key="' + k + '"]'));
+          const hs = getComputedStyle(document.querySelector('.ghead[data-group="Real Estate"]'));
+          const sgrp = document.querySelector('.ghead[data-group="Real Estate/SJRE"]').parentElement;
+          return {col: cols[0], gap: parseFloat(gs.rowGap) || 10, grid: {x: gr.x, w: gr.width},
+            parentHead: head('Real Estate'), subHead: head('Real Estate/SJRE'),
+            parentTile: tile('/tmp/pe1'), subTile: rect(sgrp.querySelector('.tile')),
+            bg: hs.backgroundColor, radius: hs.borderTopLeftRadius};
+        })()`);
+        const step = geo.col + geo.gap;
+        assert.ok(Math.abs(geo.subHead.x - (geo.parentHead.x + step)) < 0.6, JSON.stringify(geo));
+        assert.ok(Math.abs(geo.subTile.x - (geo.parentTile.x + step)) < 0.6, JSON.stringify(geo));
+        assert.ok(Math.abs(geo.subTile.w - geo.parentTile.w) < 0.6, JSON.stringify(geo));
+        assert.ok(Math.abs(geo.subHead.w - (geo.parentHead.w - step)) < 0.6, JSON.stringify(geo));
+        assert.equal(geo.parentHead.x, geo.grid.x);
+        assert.equal(geo.parentHead.w, geo.grid.w);
+        assert.equal(geo.bg, 'rgb(19, 23, 31)');
+        assert.equal(geo.radius, '9px');
+        await call('Emulation.setDeviceMetricsOverride',
+                   {width:320, height:900, deviceScaleFactor:1, mobile:false});
+        await new Promise(resolve => setTimeout(resolve, 80));
+        const narrow = await evaluate(`(() => {
+          const sub = document.querySelector('.ghead[data-group="Real Estate/SJRE"]').getBoundingClientRect();
+          const par = document.querySelector('.ghead[data-group="Real Estate"]').getBoundingClientRect();
+          const long = document.querySelector('.ghead[data-group="Real Estate/PreconstructionPlanning"]').getBoundingClientRect();
+          const grow = document.getElementById('grid').getBoundingClientRect();
+          return {sw: document.documentElement.scrollWidth, iw: innerWidth,
+                  subx: sub.x, parx: par.x, subw: sub.width,
+                  longRight: long.right, gridRight: grow.right, longWidth: long.width};
+        })()`);
+        assert.ok(narrow.sw <= narrow.iw + 1, JSON.stringify(narrow));
+        assert.ok(narrow.subx > narrow.parx, JSON.stringify(narrow));
+        assert.ok(narrow.longRight <= narrow.gridRight + 0.6, JSON.stringify(narrow));
+        const detail = await evaluate(`(async () => {
+          document.querySelector('.tile[data-key="/tmp/sj1"]').click();
+          await new Promise(r => setTimeout(r, 40));
+          const d = document.querySelector('.detail');
+          const inp = document.querySelector('.detail .einput');
+          const dr = d.getBoundingClientRect();
+          const ir = inp ? inp.getBoundingClientRect() : null;
+          const res = {sw: document.documentElement.scrollWidth, iw: innerWidth,
+                       detailWidth: dr.width, inputRight: ir ? ir.right : null,
+                       detailRight: dr.right};
+          document.querySelector('.tile[data-key="/tmp/sj1"]').click();
+          await new Promise(r => setTimeout(r, 40));
+          return res;
+        })()`);
+        assert.ok(detail.sw <= detail.iw + 1, JSON.stringify(detail));
+        assert.ok(detail.inputRight === null || detail.inputRight <= detail.detailRight + 0.6,
+                  JSON.stringify(detail));
+        const longDetail = await evaluate(`(async () => {
+          document.querySelector('.tile[data-key="/tmp/southjerseyreal.estate"]').click();
+          await new Promise(r => setTimeout(r, 40));
+          const d = document.querySelector('.detail');
+          const dr = d.getBoundingClientRect();
+          const extending = [...d.querySelectorAll('*')]
+            .filter(e => e.getBoundingClientRect().right > dr.right + 0.6)
+            .map(e => e.className || e.tagName);
+          const rects = el => { const g = document.createRange(); g.selectNodeContents(el);
+            return [...g.getClientRects()].map(r => [r.left, r.right, r.top, r.bottom]); };
+          const nameRects = rects(d.querySelector('.cname'));
+          const pctRects = rects(d.querySelector('.cpct'));
+          const overlap = nameRects.some(a => pctRects.some(b =>
+            a[1] > b[0] + 1 && a[0] < b[1] - 1 && a[3] > b[2] + 1 && a[2] < b[3] - 1));
+          const res = {sw: document.documentElement.scrollWidth, iw: innerWidth,
+                       extending: extending.slice(0, 6), overlap: overlap,
+                       nameLines: nameRects.length};
+          document.querySelector('.tile[data-key="/tmp/southjerseyreal.estate"]').click();
+          await new Promise(r => setTimeout(r, 40));
+          return res;
+        })()`);
+        assert.ok(longDetail.sw <= longDetail.iw + 1, JSON.stringify(longDetail));
+        assert.deepEqual(longDetail.extending, [], JSON.stringify(longDetail));
+        assert.equal(longDetail.overlap, false, JSON.stringify(longDetail));
+        await call('Emulation.setDeviceMetricsOverride',
+                   {width:280, height:900, deviceScaleFactor:1, mobile:false});
+        await new Promise(resolve => setTimeout(resolve, 80));
+        const one = await evaluate(`(() => {
+          const g = getComputedStyle(document.getElementById('grid'));
+          const sub = document.querySelector('.ghead[data-group="Real Estate/SJRE"]').getBoundingClientRect();
+          const par = document.querySelector('.ghead[data-group="Real Estate"]').getBoundingClientRect();
+          return {cols: g.gridTemplateColumns.split(' ').length,
+                  sw: document.documentElement.scrollWidth, iw: innerWidth,
+                  subx: sub.x, parx: par.x};
+        })()`);
+        assert.equal(one.cols, 1, JSON.stringify(one));
+        assert.ok(one.sw <= one.iw + 1, JSON.stringify(one));
+        assert.ok(Math.abs(one.subx - one.parx) < 0.6, JSON.stringify(one));
+        sessionId = undefined;
+        assert.deepEqual((await tabs()).map(t => t.targetId), [pages[0].targetId]);
+      } catch (e) { console.error(e); process.exitCode = 1; }
+      finally {
+        clearTimeout(timer);
+        server.close();
+        chrome.kill();
+      }
+    });'''
+    with tempfile.TemporaryDirectory(prefix='dashboard-indent-') as profile:
+        subprocess.run(['node', '-e', js, chrome, profile], input=html, text=True,
+                       check=True, timeout=20)
 
 
 if __name__ == '__main__':

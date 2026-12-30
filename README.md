@@ -141,10 +141,12 @@ publish settles the migration — a missing sidecar is only editable when the pu
 is a verified `empty`. The controls stay disabled until a valid `/api/overrides` response has
 been applied, so the static/local copy stays read-only.
 
-`group` adds a section heading in the grid. A group can be a nested path —
+`group` adds a section heading bar in the grid. A group can be a nested path —
 `Fat Cat Finance/Real Estate` — which renders as nested sections (`/` separates levels,
-each level sorts alphabetically, and a parent's own projects come before its sub-sections).
-Projects without a group sit under an `Ungrouped` heading whenever any group exists.
+each level sorts alphabetically, and a parent's own projects come before its sub-sections);
+every sub-section is indented by one tile column. Section headings are filled card-coloured
+bars with a chevron. Projects without a group sit under an `Ungrouped` heading whenever any
+group exists.
 The Pinned, group and Ungrouped headings are buttons that collapse their section; open/closed
 state is remembered in the browser's `localStorage` (not in `overrides.json`).
 `pin` puts the listed projects first, in that order, under a `Pinned` heading when groups

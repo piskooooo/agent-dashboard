@@ -46,6 +46,8 @@
 
   /* tiles — Homarr style: name top, big centered icon, status dot bottom-right */
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px}
+  .grp{grid-column:1/-1;display:grid;grid-template-columns:subgrid;gap:10px}
+  .grp .grp{grid-column:2/-1}
   .tile{position:relative;display:flex;flex-direction:column;align-items:center;
     background:var(--card);border:1px solid var(--line);border-radius:13px;
     padding:9px 8px 8px;cursor:pointer;text-align:center;color:inherit;font:inherit;min-width:0;
@@ -78,22 +80,20 @@
   .ebtn:hover{border-color:#4c6fa8}
   .ebtn:disabled,.einput:disabled{opacity:.45;cursor:default}
   .ebtn:disabled:hover{border-color:var(--line)}
-  .einput{background:#0e131c;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:4px 8px;font-size:11.5px;width:150px}
+  .einput{background:#0e131c;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:4px 8px;font-size:11.5px;width:150px;max-width:100%;min-width:0}
   #flash{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#1b2434;border:1px solid var(--line);
     color:var(--text);font-size:12px;padding:7px 13px;border-radius:9px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:50}
   #flash.show{opacity:1}
-  .ghead{grid-column:1/-1;display:flex;align-items:center;gap:6px;width:100%;background:none;border:0;
-    padding:2px 0;margin-top:4px;font:inherit;font-size:11.5px;font-weight:600;letter-spacing:.06em;
-    text-transform:uppercase;color:var(--muted);text-align:left;cursor:pointer}
+  .ghead{grid-column:1/-1;display:flex;align-items:center;gap:6px;width:100%;min-width:0;
+    background:var(--card);border:1px solid var(--line);border-radius:9px;
+    padding:5px 10px;margin-top:4px;font:inherit;font-size:11.5px;font-weight:600;letter-spacing:.06em;
+    text-transform:uppercase;color:var(--muted);text-align:left;cursor:pointer;overflow-wrap:anywhere}
   .ghead::before{content:'▸';font-size:10px;color:var(--faint);transition:transform .12s ease;flex:none}
   .ghead[aria-expanded="true"]::before{content:'▾'}
-  .ghead:hover{color:var(--text)}
-  .ghead:focus-visible{outline:2px solid #4c6fa8;outline-offset:2px;border-radius:5px}
-  .ghead[data-depth="1"]{padding-left:14px}
-  .ghead[data-depth="2"]{padding-left:28px}
-  .ghead[data-depth="3"],.ghead[data-depth="4"]{padding-left:42px}
+  .ghead:hover{color:var(--text);background:var(--card-h);border-color:#2c3648}
+  .ghead:focus-visible{outline:2px solid #4c6fa8;outline-offset:2px}
   .ghead.stale{visibility:hidden}
-  .ghead[data-kind="ungrouped"]{margin-top:14px;padding-top:8px;border-top:1px solid var(--line)}
+  .ghead[data-kind="ungrouped"]{margin-top:8px}
   .spark{display:flex;align-items:flex-end;gap:3px;height:22px;padding:2px 0}
   .sbar{display:block;width:7px;border-radius:2px;background:var(--bar)}
   .tile .tstat{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums;
@@ -110,8 +110,8 @@
   .detail{grid-column:1/-1;background:var(--card);border:1px solid #2a3345;border-radius:13px;
     padding:15px 16px 10px;min-width:0}
   .detail.run{border-color:rgba(74,222,128,.35)}
-  .chead{display:flex;align-items:flex-start;gap:12px}
-  .cname{font-weight:640;font-size:15px;letter-spacing:-.01em;min-width:0}
+  .chead{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap}
+  .cname{font-weight:640;font-size:15px;letter-spacing:-.01em;min-width:0;overflow-wrap:anywhere}
   .crepo,.csite{display:inline-block;margin-top:3px;margin-right:10px;color:var(--muted);font-size:11.5px;text-decoration:none;
     max-width:100%;overflow-wrap:anywhere}
   .crepo:hover,.csite:hover{color:var(--text);text-decoration:underline}
@@ -1063,31 +1063,32 @@ function buildGrid({projects, scratchProjects: allScratch}){
   };
   const heading = s => {
     const open = !collapsedSections.has(s.sid);
-    // The CSS table stops at depth 4; continue the 14px step inline past it so a
-    // 5th+ nested group heading is not rendered flush-left.
-    const pad = s.depth > 4 ? 42 + 14 * (s.depth - 4) : 0;
-    const padStyle = pad ? ` style="padding-left:${pad}px"` : '';
-    return `<button class="ghead" type="button" data-kind="${s.kind}" data-group="${esc(s.group)}" data-sid="${esc(s.sid)}" data-depth="${s.depth}" aria-expanded="${open}"${padStyle}>${esc(s.label)}</button>`;
+    return `<button class="ghead" type="button" data-kind="${s.kind}" data-group="${esc(s.group)}" data-sid="${esc(s.sid)}" data-depth="${s.depth}" aria-expanded="${open}">${esc(s.label)}</button>`;
   };
   if (pinned.length){
     if (showPinned){
-      html += heading({kind: 'pinned', group: 'Pinned', label: 'Pinned', sid: 'pinned', depth: 0});
+      html += `<div class="grp" data-depth="0">` + heading({kind: 'pinned', group: 'Pinned', label: 'Pinned', sid: 'pinned', depth: 0});
       if (!collapsedSections.has('pinned')) html += pinned.map(tileBlock).join('');
+      html += '</div>';
     } else html += pinned.map(tileBlock).join('');
   }
   const renderTree = (node, depth) => {
     for (const c of sortedGroups(node)){
       const sid = sectionId('group', c.path);
+      html += `<div class="grp" data-depth="${depth}">`;
       html += heading({kind: 'group', group: c.path, label: c.name, sid, depth});
-      if (collapsedSections.has(sid)) continue;
-      html += c.tiles.map(tileBlock).join('');
-      renderTree(c, depth + 1);
+      if (!collapsedSections.has(sid)) {
+        html += c.tiles.map(tileBlock).join('');
+        renderTree(c, depth + 1);
+      }
+      html += '</div>';
     }
   };
   renderTree(root, 0);
   if (anyGroup && root.tiles.length){
-    html += heading({kind: 'ungrouped', group: 'Ungrouped', label: 'Ungrouped', sid: 'ungrouped', depth: 0});
+    html += `<div class="grp" data-depth="0">` + heading({kind: 'ungrouped', group: 'Ungrouped', label: 'Ungrouped', sid: 'ungrouped', depth: 0});
     if (!collapsedSections.has('ungrouped')) html += root.tiles.map(tileBlock).join('');
+    html += '</div>';
   } else if (!anyGroup) html += root.tiles.map(tileBlock).join('');
   const scratchProjects = allScratch.filter(passList);
   const scratchSearchHit = !term || 'scratch'.includes(term) ||

@@ -24,3 +24,4 @@
       below the grid so more projects fit on screen
 - [x] Sub-groups: nested group paths in the group field ("Parent/Child") rendered as nested
       collapsible sections
+- [x] Filled section header bars and one-tile-column indentation for sub-group sections
