@@ -37,6 +37,17 @@ def _require_chrome_node():
     return chrome
 
 
+def _require_node():
+    """Node.js for the pure-Node template tests; same gate as the CDP tests."""
+    if shutil.which('node') is None:
+        if os.environ.get('AD_REQUIRE_BROWSER_TESTS') == '1':
+            raise AssertionError(
+                'browser tests required (AD_REQUIRE_BROWSER_TESTS=1) but missing: Node.js')
+        print('WARNING: skipping Node-backed template test - missing Node.js'
+              '; set AD_REQUIRE_BROWSER_TESTS=1 to fail instead', file=sys.stderr)
+        raise unittest.SkipTest('Node.js not found')
+
+
 def test_count_checkboxes_counts_open_done_and_nested():
     text = """
 # TODO
@@ -954,9 +965,7 @@ def test_hermes_blank_latest():
 
 
 def test_template():
-    if shutil.which('node') is None:
-        print('SKIP test_template: Node.js not found')
-        raise unittest.SkipTest('Node.js not found')
+    _require_node()
     data = {
         'generated_at': '2026-01-02T03:04:05+00:00',
         'window_days': 7,
@@ -1578,9 +1587,7 @@ def test_template_native_hold_during_refusal():
 
 
 def _editor_node_fixture():
-    if shutil.which('node') is None:
-        print('SKIP test_template_editor_projection_deferral_and_seq: Node.js not found')
-        raise unittest.SkipTest('Node.js not found')
+    _require_node()
     todo = {'file': None, 'done': 0, 'open': 0, 'total': 0, 'pct': None,
             'first_open': None, 'items_truncated': False, 'items': []}
     data = {
@@ -3404,8 +3411,7 @@ def _section_snapshot():
 
 
 def _run_template_node(html, body, data, extra_args=(), prefix=''):
-    if shutil.which('node') is None:
-        raise unittest.SkipTest('Node.js not found')
+    _require_node()
     script = html.split('<script>')[1].split('</script>')[0]
     stub = '''const nodes = {'status-data':{textContent:process.argv[1]}};
     function el(id){
@@ -4080,12 +4086,15 @@ def test_template_native_poll_preserves_view():
         const restoreY = a => {
           let v = a;
           if (Array.isArray(v) && v.length === 1) v = v[0];
-          if (Array.isArray(v)) return (v[0] === 0 || v[0] === null || v[0] === undefined) ? v[1] : v[0];
-          if (v && typeof v === 'object') return v.top != null ? v.top : (v.y != null ? v.y : null);
+          if (Array.isArray(v)) return (v[0] === 0 || v[0] === null || v[0] === undefined)
+            && typeof v[1] === 'number' ? v[1] : null;
+          if (v && typeof v === 'object') return typeof v.top === 'number' ? v.top
+            : (typeof v.y === 'number' ? v.y : null);
           return typeof v === 'number' ? v : null;
         };
-        assert.deepEqual([[0, 140], [140], [{top: 140, left: 0}], [{y: 140}], [null, 140]].map(restoreY),
-          [140, 140, 140, 140, 140], 'restoreY accepts positional, single-arg and options-object scroll calls');
+        assert.deepEqual([[0, 140], [140], [{top: 140, left: 0}], [{y: 140}], [null, 140], [], [10, undefined]].map(restoreY),
+          [140, 140, 140, 140, 140, null, null],
+          'restoreY accepts positional, single-arg and options-object scroll calls; non-restores -> null');
         assert.ok(after.to.some(a => restoreY(a) === before.y),
           'applyStatus must restore window scroll to y=' + before.y + ': ' + JSON.stringify(after.to));
         assert.equal(after.q, 'al');
@@ -4100,6 +4109,11 @@ def test_template_native_poll_preserves_view():
           solo: document.querySelector('.ghead[data-kind="group"][data-group="Solo"]').getAttribute('aria-expanded')})`);
         assert.equal(cleared.delta, true, 'clearing the search shows the new project');
         assert.equal(cleared.solo, 'false', 'the collapsed Solo section is still collapsed');
+        const spyCount = await evaluate('window.__to.length');
+        await evaluate('window.scroll(0, 3); 1');
+        const spyAfter = await evaluate('window.__to');
+        assert.ok(spyAfter.length === spyCount + 1 && restoreY(spyAfter[spyAfter.length - 1]) === 3,
+          'window.scroll spy records calls too: ' + JSON.stringify(spyAfter));
         assert.equal(pageExceptions.length, 0, 'page exceptions: ' + pageExceptions.join(' | '));
         sessionId = undefined;
         assert.deepEqual((await (await call('Target.getTargets')).targetInfos).filter(t => t.type === 'page').map(t => t.targetId), [pages[0].targetId]);
